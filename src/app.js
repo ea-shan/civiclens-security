@@ -87,8 +87,8 @@ function getConfig() {
       imageInputName: "image",
       streamOutputNames: [sceneMode === "traffic" ? streamOutput : "everyday"],
       dataOutputNames: sceneMode === "traffic"
-        ? ["predictions", "count", "text", "emotions", "helmets", "totos", "autos", "riders"]
-        : ["predictions", "count", "text", "emotions"],
+        ? ["predictions", "count", "text", "helmets", "totos", "autos", "riders"]
+        : ["predictions", "count", "text"],
       ...serverConfig
     };
   } else {
@@ -370,24 +370,6 @@ const WORKFLOW_SPEC = {
       "image": "$steps.bounding_box_visualization.image",
       "predictions": "$steps.model.predictions"
     },
-    {
-      "type": "roboflow_core/roboflow_object_detection_model@v2",
-      "name": "emotion",
-      "images": "$inputs.image",
-      "model_id": "emotion-57ymy/2"
-    },
-    {
-      "type": "roboflow_core/bounding_box_visualization@v1",
-      "name": "emotion_boxes",
-      "image": "$steps.label_visualization.image",
-      "predictions": "$steps.emotion.predictions"
-    },
-    {
-      "type": "roboflow_core/label_visualization@v1",
-      "name": "emotion_labels",
-      "image": "$steps.emotion_boxes.image",
-      "predictions": "$steps.emotion.predictions"
-    },
     // Universe models, CC BY 4.0. Validation mAP: helmet 97.3, e-rickshaw 97.5, auto 85.1, triple riding 94.9.
     ...[
       ["helmet", "helmet-and-no-helmet-rider-detection/5"],
@@ -405,7 +387,7 @@ const WORKFLOW_SPEC = {
       {
         "type": "roboflow_core/bounding_box_visualization@v1",
         "name": `${name}_boxes`,
-        "image": index ? `$steps.${list[index - 1][0]}_labels.image` : "$steps.emotion_labels.image",
+        "image": index ? `$steps.${list[index - 1][0]}_labels.image` : "$steps.label_visualization.image",
         "predictions": `$steps.${name}.predictions`
       },
       {
@@ -440,7 +422,7 @@ const WORKFLOW_SPEC = {
       "type": "JsonField",
       "name": "everyday",
       "coordinates_system": "own",
-      "selector": "$steps.emotion_labels.image"
+      "selector": "$steps.label_visualization.image"
     },
     {
       "type": "JsonField",
@@ -465,12 +447,6 @@ const WORKFLOW_SPEC = {
       "name": "text",
       "coordinates_system": "own",
       "selector": "$steps.ocr.result"
-    },
-    {
-      "type": "JsonField",
-      "name": "emotions",
-      "coordinates_system": "own",
-      "selector": "$steps.emotion.predictions"
     },
     ...["helmet", "toto", "auto", "rider"].map((name) => ({
       "type": "JsonField",
@@ -691,10 +667,8 @@ let position = null;
 let geminiReady = false;
 let speechToken = 0;
 let settleTimer = 0;
-let fillerToken = 0;
 let voiceAbort = null;
-let speakerRole = "";
-const fillerClips = new Map();
+let saidKey = "";
 // iOS only lets an audio element play later if a tap started it first, so one element is reused.
 const speaker = new Audio();
 const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
@@ -912,7 +886,6 @@ function paintBriefing() {
 function silenceSpeaker() {
   speaker.onplay = speaker.onended = speaker.onerror = null;
   speaker.pause();
-  speakerRole = "";
 }
 
 function stopVoice() {
@@ -920,7 +893,6 @@ function stopVoice() {
   speakTimer = 0;
   clearTimeout(settleTimer);
   settleTimer = 0;
-  fillerToken += 1;
   speechQueue.length = 0;
   voiceBusy = false;
   speechToken += 1;
@@ -932,6 +904,11 @@ function stopVoice() {
 
 function speechText() {
   return [latestBrief?.scene, latestBrief?.mood].filter(Boolean).join(" ");
+}
+
+function briefKey() {
+  const facts = (latestBrief?.facts || []).filter((fact) => !String(fact).startsWith("text:")).join("|");
+  return `${lang}|${sceneMode}|${facts}`;
 }
 
 function absorb(brief) {
@@ -957,63 +934,28 @@ function enqueue(lines) {
 
 function noteSpeechChange() {
   if (!voiceOn || currentDisplay !== LIVE_DISPLAY || settleTimer || voiceBusy) return;
-  if (!speechText() || speechText() === transcript[0]?.line) return;
-  settleTimer = setTimeout(flushSpeech, 350);
-  if (geminiReady) playFiller();
+  const text = speechText();
+  const key = briefKey();
+  if (!text || key === saidKey) return;
+  settleTimer = setTimeout(flushSpeech, 700);
 }
 
 function flushSpeech() {
   settleTimer = 0;
-  fillerToken += 1;
+  if (voiceBusy || !voiceOn || currentDisplay !== LIVE_DISPLAY) return;
   const text = speechText();
-  if (!text || text === transcript[0]?.line || !voiceOn || currentDisplay !== LIVE_DISPLAY) return;
+  const key = briefKey();
+  if (!text || key === saidKey) return;
+  saidKey = key;
   commitLine(text);
 }
 
 function commitLine(text) {
-  if (speakerRole === "line") silenceSpeaker();
-  speechToken += 1;
-  voiceAbort?.abort();
-  voiceBusy = false;
   transcript.unshift({ line: text, at: latestBrief?.at || new Date() });
   if (transcript.length > 12) transcript.length = 12;
   logToSession("transcript", { kind: "scene", line: text, alerts: latestBrief?.alerts || [], seen: latestBrief?.facts });
   paintBriefing();
   speakItem({ kind: "scene", text });
-}
-
-function fillerClip(code) {
-  const hit = fillerClips.get(code);
-  if (hit) return hit;
-  const pending = fetch("/api/voice", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "filler", lang: code })
-  }).then(async (response) => {
-    const reply = await response.json();
-    if (!response.ok) throw new Error(reply.error || `voice ${response.status}`);
-    return reply;
-  }).catch((error) => {
-    fillerClips.delete(code);
-    throw error;
-  });
-  fillerClips.set(code, pending);
-  return pending;
-}
-
-async function playFiller() {
-  const token = ++fillerToken;
-  const code = lang;
-  try {
-    const clip = await fillerClip(code);
-    if (token !== fillerToken || speakerRole === "line") return;
-    speaker.onplay = speaker.onended = speaker.onerror = null;
-    speaker.src = `data:${clip.mimeType};base64,${clip.audio}`;
-    speakerRole = "filler";
-    await speaker.play();
-  } catch (error) {
-    if (token === fillerToken) console.warn("[CivicLens] filler", error.message);
-  }
 }
 
 function pumpSpeech() {
@@ -1032,7 +974,9 @@ function pumpSpeech() {
 
 function speakItem(item) {
   voiceBusy = true;
-  const text = speechLine(placeAnnounced, DISPLAYS[LIVE_DISPLAY], item.text);
+  const text = lang === "en"
+    ? speechLine(placeAnnounced, DISPLAYS[LIVE_DISPLAY], item.text)
+    : item.text;
   placeAnnounced = true;
   const token = speechToken;
   const panel = document.querySelector(".briefing");
@@ -1083,23 +1027,21 @@ async function geminiSpeak(item, text, token, voice) {
     const reply = await response.json();
     if (!response.ok) throw new Error(reply.error || `voice ${response.status}`);
     if (token !== speechToken) return;
-    speaker.onplay = () => {
-      speakerRole = "line";
-      voice.started(reply.line);
-    };
+    speaker.onplay = () => voice.started(reply.line);
     speaker.onended = voice.finished;
     speaker.onerror = voice.finished;
     speaker.src = `data:${reply.mimeType};base64,${reply.audio}`;
     noteSaid(item.text, reply.line);
-    speakerRole = "line";
     await speaker.play();
   } catch (error) {
     if (error.name === "AbortError" || token !== speechToken) return;
-    console.warn("[CivicLens] Gemini voice failed, using the browser voice:", error.message);
     if (lang === "as" && !pickVoice("as")?.lang?.toLowerCase().startsWith("as")) {
+      console.warn("[CivicLens] Gemini voice failed:", error.message);
+      if (voiceNote) voiceNote.textContent = "Assamese voice paused. Gemini's free daily limit is full, so this line stayed silent.";
       voice.finished();
       return;
     }
+    console.warn("[CivicLens] Gemini voice failed, using the browser voice:", error.message);
     browserSpeak(item, text, voice);
   }
 }
@@ -1234,7 +1176,7 @@ function describeScene() {
   if (!note) return;
   note.textContent = sceneMode === "traffic"
     ? "Traffic: helmets, vehicles, plates, and rickshaws. Use this when the camera faces a road."
-    : "Everyday: people, animals, and objects. A close face's mood is spoken. Helmets, cars, and plates stay off.";
+    : "Everyday: people, animals, and objects. Helmets, cars, and plates stay off.";
 }
 if (sceneSelect) {
   sceneSelect.value = sceneMode;
@@ -1247,8 +1189,8 @@ if (sceneSelect) {
     activeConnection?.reconfigureOutputs?.({
       streamOutput: [sceneMode === "traffic" ? (exampleInputs.streamOutput?.value || "labels") : "everyday"],
       dataOutput: sceneMode === "traffic"
-        ? ["predictions", "count", "text", "emotions", "helmets", "totos", "autos", "riders"]
-        : ["predictions", "count", "text", "emotions"]
+        ? ["predictions", "count", "text", "helmets", "totos", "autos", "riders"]
+        : ["predictions", "count", "text"]
     });
     describeScene();
     if (latestBrief?.payload) receiveFrame(latestBrief.payload, latestBrief.errors || []);

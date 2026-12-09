@@ -117,7 +117,13 @@ app.post('/api/init-webrtc', async (req, res) => {
 });
 
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
-const GEMINI_TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
+// ponytail: free tier is 10 calls/day per model. Stay on the first model that answers.
+const TTS_MODELS = [...new Set([
+  process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts',
+  'gemini-3.8-flash-lite-tts',
+  'gemini-2.5-flash-preview-tts'
+])];
+let ttsModel = TTS_MODELS[0];
 const GEMINI_VOICE = process.env.GEMINI_VOICE || 'Kore';
 const VOICE_LANGUAGES = { en: true, hi: true, as: true };
 const VOICE_STYLE = {
@@ -125,14 +131,8 @@ const VOICE_STYLE = {
   hi: 'Warm conversational Hindi. Do not switch into English.',
   as: 'Speak pure Assamese, অসমীয়া as spoken in Golaghat. Never Bengali words and never a Bengali accent. Say মই, not আমি.'
 };
-const FILLER = {
-  en: "Okay, I'm looking a little closer.",
-  hi: 'अच्छा, मैं थोड़ा और गौर से देख रही हूँ।',
-  as: 'ঠিক আছে, মই আৰু অলপ ভালকৈ চাই আছোঁ।'
-};
 const VOICE_LIMIT_PER_MINUTE = 30;
 const voiceCalls = [];
-const fillerAudio = new Map();
 
 // ponytail: one global window for the whole server. Per-visitor limits if the site gets real traffic.
 function voiceAllowed(now = Date.now()) {
@@ -176,38 +176,55 @@ async function callGemini(model, body) {
   return json.candidates?.[0]?.content?.parts || [];
 }
 
+function quotaOrMissing(error) {
+  return /quota|rate.?limit|resource exhausted|429|not found|not supported/i.test(error.message);
+}
+
+async function speakLine(line, lang) {
+  const order = [ttsModel, ...TTS_MODELS.filter((model) => model !== ttsModel)];
+  let lastError;
+  for (const model of order) {
+    try {
+      const parts = await callGemini(model, {
+        contents: [{
+          role: 'user',
+          parts: [{ text: line, speech_metadata: { style: VOICE_STYLE[lang] } }]
+        }],
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: GEMINI_VOICE } } }
+      });
+      const audio = parts.find((part) => part.inlineData)?.inlineData;
+      if (!audio?.data) throw new Error('Gemini returned no audio');
+      if (model !== ttsModel) console.warn(`[Server] ${ttsModel} unavailable, speaking with ${model}`);
+      ttsModel = model;
+      return playableAudio(audio.data, audio.mimeType);
+    } catch (error) {
+      lastError = error;
+      if (!quotaOrMissing(error)) throw error;
+    }
+  }
+  throw lastError;
+}
+
 /**
  * POST /api/voice
  *
- * Request body: { text, kind: "scene" | "mood" | "read" | "filler", lang: "en" | "hi" | "as" }
+ * Request body: { text, kind: "scene" | "mood" | "read", lang: "en" | "hi" | "as" }
  * Response: { line, audio (base64), mimeType }
  * The line is spoken as written. A text rewrite was the delay, and it turned Assamese into Bengali.
  */
 app.post('/api/voice', async (req, res) => {
   if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'GEMINI_API_KEY not set' });
-  const { kind, lang } = req.body || {};
-  const text = kind === 'filler' ? FILLER[lang] : req.body?.text;
+  const { lang } = req.body || {};
+  const text = req.body?.text;
   if (typeof text !== 'string' || !text.trim() || text.length > 600 || !VOICE_LANGUAGES[lang]) {
     return res.status(400).json({ error: 'Need text (up to 600 characters) and lang en, hi, or as' });
   }
   const line = text.trim();
-  if (kind === 'filler' && fillerAudio.has(lang)) return res.json(fillerAudio.get(lang));
   if (!voiceAllowed()) return res.status(429).json({ error: 'Voice limit reached, try again in a minute' });
 
   try {
-    const parts = await callGemini(GEMINI_TTS_MODEL, {
-      contents: [{
-        role: 'user',
-        parts: [{ text: line, speech_metadata: { style: VOICE_STYLE[lang] } }]
-      }],
-      generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: GEMINI_VOICE } } }
-    });
-    const audio = parts.find((part) => part.inlineData)?.inlineData;
-    if (!audio?.data) throw new Error('Gemini returned no audio');
-    const playable = playableAudio(audio.data, audio.mimeType);
-    const payload = { line, audio: playable.data, mimeType: playable.mimeType };
-    if (kind === 'filler') fillerAudio.set(lang, payload);
-    res.json(payload);
+    const playable = await speakLine(line, lang);
+    res.json({ line, audio: playable.data, mimeType: playable.mimeType });
   } catch (error) {
     console.error('[Server] Gemini voice failed:', error.message);
     res.status(502).json({ error: error.message });
