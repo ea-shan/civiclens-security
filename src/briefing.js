@@ -14,11 +14,28 @@ function label(key) {
   return NAMES[key] || String(key).replace(/_/g, " ");
 }
 
+const FEELINGS = new Set([
+  "angry", "happy", "sad", "confused", "neutral", "fearful", "disgusted", "surprised", "smiling"
+]);
+
 function spokenName(name) {
   const text = String(name).replace(/[_-]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
   if (text.includes("rickshaw")) return "rickshaw";
   if (text === "tv") return "TV";
+  if (text === "smile") return "smiling";
+  if (text === "fear") return "fearful";
+  if (text === "disgust") return "disgusted";
+  if (text === "surprise") return "surprised";
   return text;
+}
+
+function moodLine(feelings) {
+  if (!feelings.length) return "";
+  const total = feelings.reduce((sum, [, count]) => sum + count, 0);
+  const names = [];
+  for (const [name] of feelings) if (!names.includes(name)) names.push(name);
+  // ponytail: one line for every face; split per box if two people need separate lines
+  return `${total > 1 ? "The faces look" : "The face looks"} ${joinAnd(names)}`;
 }
 
 function plural(name) {
@@ -147,7 +164,11 @@ export function describeInference(payload, place = "This camera") {
     const spoken = spokenName(name);
     tallies.set(spoken, (tallies.get(spoken) || 0) + 1);
   }
+  const things = [];
+  const feelings = [];
+  for (const entry of tallies) (FEELINGS.has(entry[0]) ? feelings : things).push(entry);
   const classNames = new Set(tallies.keys());
+  const thingCount = things.reduce((sum, [, count]) => sum + count, 0);
 
   const facts = [...tallies].map(([name, count]) => `${name}: ${count}`);
   for (const [key, on] of found.flags) facts.push(`${label(key)}: ${on ? "yes" : "no"}`);
@@ -158,23 +179,26 @@ export function describeInference(payload, place = "This camera") {
     if (seen.has(key)) continue;
     seen.add(key);
     if (classNames.has(key.toLowerCase())) continue;
-    if (tallies.size && (key === "count" || key === "output") && count === found.detections.length) continue;
+    if (tallies.size && (key === "count" || key === "output") && (count === found.detections.length || count === thingCount)) continue;
     facts.push(`${label(key)}: ${count}`);
     if (count !== 0 && key !== "count" && key !== "output") extra.push(`${count} ${count === 1 ? label(key) : plural(label(key))}`);
   }
 
   const clauses = [];
   const total = found.numbers.find(([key]) => key === "count" || key === "output");
-  if (tallies.size) {
-    clauses.push(joinAnd([...tallies].map(([name, count]) => countPhrase(count, name))));
-  } else if (total && total[1] !== 0) {
+  if (things.length) {
+    clauses.push(joinAnd(things.map(([name, count]) => countPhrase(count, name))));
+  } else if (!feelings.length && total && total[1] !== 0) {
     clauses.push(`${total[1]} ${total[1] === 1 ? "object" : "objects"} in frame`);
   }
   if (extra.length) clauses.push(joinAnd(extra));
   const alerts = found.flags.filter(([, on]) => on).map(([key]) => label(key));
   if (alerts.length) clauses.push(joinAnd(alerts));
   const sceneBody = clauses.join(". ");
-  const scene = sceneBody ? sentence(tallies.size ? `I see ${sceneBody}` : sceneBody) : "";
+  const lead = things.length ? "I see " : "";
+  const scene = sceneBody ? sentence(`${lead}${sceneBody}`) : "";
+  const mood = moodLine(feelings);
+  if (mood) clauses.push(mood);
   const reading = readText(found.texts);
   if (reading) {
     clauses.push(`It reads: ${reading}`);
@@ -183,8 +207,8 @@ export function describeInference(payload, place = "This camera") {
 
   const heard = found.detections.length + found.numbers.length + found.flags.length + found.texts.length > 0;
   const body = clauses.length ? clauses.join(". ") : (heard ? "Clear frame" : "No inference yet");
-  const headline = sentence(tallies.size ? `I see ${body}` : body);
-  return { headline, spoken: `${place}. ${headline}`, facts, scene, reading };
+  const headline = sentence(`${lead}${body}`);
+  return { headline, spoken: `${place}. ${headline}`, facts, scene, mood: mood ? sentence(mood) : "", reading };
 }
 
 function wordOverlap(known, incoming) {
@@ -220,19 +244,26 @@ function freshReading(said, next) {
 export function nextLines(memory, brief) {
   const state = {
     scene: memory?.scene || "",
+    mood: memory?.mood || "",
     reading: memory?.reading || "",
     pendingScene: memory?.pendingScene || "",
+    pendingMood: memory?.pendingMood || "",
     pendingReading: memory?.pendingReading || ""
   };
   const lines = [];
-  const scene = brief?.scene || "";
-  if (scene && scene !== state.scene) {
-    if (scene === state.pendingScene) {
-      lines.push({ kind: "scene", text: scene });
-      state.scene = scene;
-      state.pendingScene = "";
-    } else state.pendingScene = scene;
-  }
+  const hold = (valueKey, pendingKey, incoming, kind) => {
+    const value = incoming || "";
+    if (!value || value === state[valueKey]) return;
+    if (value === state[pendingKey]) {
+      lines.push({ kind, text: value });
+      state[valueKey] = value;
+      state[pendingKey] = "";
+      return;
+    }
+    state[pendingKey] = value;
+  };
+  hold("scene", "pendingScene", brief?.scene, "scene");
+  hold("mood", "pendingMood", brief?.mood, "mood");
 
   const reading = brief?.reading || "";
   if (reading && reading !== state.reading) {
@@ -300,6 +331,22 @@ async function checkBriefing() {
   const rickshaw = describeInference({ predictions: [{ class: "Auto Rickshaw" }, { class: "person" }] }, "Dhansiri ghat");
   if (rickshaw.headline !== "I see a rickshaw and a person.") throw new Error(rickshaw.headline);
 
+  const mood = describeInference({
+    predictions: [{ class: "person" }],
+    emotions: [{ class: "Happy" }, { class: "Angry" }]
+  }, "Dhansiri ghat");
+  if (mood.scene !== "I see a person.") throw new Error(mood.scene);
+  if (mood.headline !== "I see a person. The faces look happy and angry.") throw new Error(mood.headline);
+  const oneFace = describeInference({ emotions: [{ class: "Sad" }] }, "Dhansiri ghat");
+  if (oneFace.headline !== "The face looks sad.") throw new Error(oneFace.headline);
+  if (oneFace.mood !== "The face looks sad.") throw new Error(oneFace.mood);
+  const counted = describeInference({
+    count: 1,
+    predictions: [{ class: "person" }],
+    emotions: [{ class: "Happy" }]
+  }, "Dhansiri ghat");
+  if (counted.spoken.includes("objects")) throw new Error(counted.spoken);
+
   const image = describeInference({ count: 1, frame: { type: "base64", value: "xxxx" } }, "Dhansiri ghat");
   if (!image.spoken.includes("1 object")) throw new Error(image.spoken);
 
@@ -356,6 +403,16 @@ async function checkBriefing() {
   if (plan.lines.length) throw new Error("scene spoken before it settled");
   plan = nextLines(plan.memory, roomBrief);
   if (plan.lines.map((line) => line.text).join("|") !== "I see a person and a bed.") throw new Error(plan.lines.map((line) => line.text).join("|"));
+  const faceBrief = describeInference({
+    predictions: [{ class: "person" }, { class: "bed" }],
+    emotions: [{ class: "Happy" }]
+  });
+  plan = nextLines(plan.memory, faceBrief);
+  if (plan.lines.length) throw new Error("mood spoken before it settled");
+  plan = nextLines(plan.memory, faceBrief);
+  if (plan.lines.map((line) => line.text).join("|") !== "The face looks happy.") throw new Error(plan.lines.map((line) => line.text).join("|"));
+  plan = nextLines(plan.memory, faceBrief);
+  if (plan.lines.length) throw new Error("mood repeated");
   plan = nextLines(plan.memory, roomBrief);
   if (plan.lines.length) throw new Error("scene repeated");
   plan = nextLines(plan.memory, pageBrief);

@@ -85,7 +85,7 @@ function getConfig() {
       workflowSpec: WORKFLOW_SPEC,
       imageInputName: "image",
       streamOutputNames: [streamOutput],
-      dataOutputNames: ["predictions", "count", "text"],
+      dataOutputNames: ["predictions", "count", "text", "emotions"],
       ...serverConfig
     };
   } else {
@@ -127,7 +127,8 @@ function getCameraConfig() {
   const fps = parseInt(cameraInputs.fpsSelect?.value) || 30;
   
   return {
-    deviceId: cameraInputs.cameraSelect?.value || undefined,
+    deviceId: face ? undefined : (cameraInputs.cameraSelect?.value || undefined),
+    facingMode: face || undefined,
     width: resolution[0] ? parseInt(resolution[0]) : 640,
     height: resolution[1] ? parseInt(resolution[1]) : 480,
     frameRate: fps
@@ -367,6 +368,24 @@ const WORKFLOW_SPEC = {
       "predictions": "$steps.model.predictions"
     },
     {
+      "type": "roboflow_core/roboflow_object_detection_model@v2",
+      "name": "emotion",
+      "images": "$inputs.image",
+      "model_id": "emotion-57ymy/2"
+    },
+    {
+      "type": "roboflow_core/bounding_box_visualization@v1",
+      "name": "emotion_boxes",
+      "image": "$steps.label_visualization.image",
+      "predictions": "$steps.emotion.predictions"
+    },
+    {
+      "type": "roboflow_core/label_visualization@v1",
+      "name": "emotion_labels",
+      "image": "$steps.emotion_boxes.image",
+      "predictions": "$steps.emotion.predictions"
+    },
+    {
       "type": "roboflow_core/property_definition@v1",
       "name": "property_definition",
       "data": "$steps.model.predictions",
@@ -391,7 +410,7 @@ const WORKFLOW_SPEC = {
       "type": "JsonField",
       "name": "labels",
       "coordinates_system": "own",
-      "selector": "$steps.label_visualization.image"
+      "selector": "$steps.emotion_labels.image"
     },
     {
       "type": "JsonField",
@@ -410,6 +429,12 @@ const WORKFLOW_SPEC = {
       "name": "text",
       "coordinates_system": "own",
       "selector": "$steps.ocr.result"
+    },
+    {
+      "type": "JsonField",
+      "name": "emotions",
+      "coordinates_system": "own",
+      "selector": "$steps.emotion.predictions"
     }
   ]
 };
@@ -453,8 +478,9 @@ async function connectWebcamToRoboflowWebRTC(options = {}) {
   };
   if (cameraConfig.deviceId) {
     videoConstraints.deviceId = { exact: cameraConfig.deviceId };
-  } else {
-    videoConstraints.facingMode = { ideal: "environment" };
+  } else if (cameraConfig.facingMode) {
+    // ponytail: ideal, so a laptop with one camera still opens. exact if a phone keeps the wrong lens.
+    videoConstraints.facingMode = { ideal: cameraConfig.facingMode };
   }
 
   const baseParams = {
@@ -605,7 +631,7 @@ let speechMemory = blankSpeech();
 const speechQueue = [];
 
 function blankSpeech() {
-  return { scene: "", reading: "", pendingScene: "", pendingReading: "" };
+  return { scene: "", mood: "", reading: "", pendingScene: "", pendingMood: "", pendingReading: "" };
 }
 const transcript = [];
 const frameChunks = new Map();
@@ -710,12 +736,14 @@ function enqueue(lines) {
   if (!canSpeak || !voiceOn || currentDisplay !== LIVE_DISPLAY) return;
   const reads = lines.filter((line) => line.kind === "read");
   const scenes = lines.filter((line) => line.kind === "scene");
+  const moods = lines.filter((line) => line.kind === "mood");
   if (reads.length) {
     for (let index = speechQueue.length - 1; index >= 0; index -= 1) {
       if (speechQueue[index].kind === "read") speechQueue.splice(index, 1);
     }
   }
   if (scenes.length && !speechQueue.some((line) => line.kind === "scene")) speechQueue.push(...scenes);
+  if (moods.length && !speechQueue.some((line) => line.kind === "mood")) speechQueue.push(...moods);
   speechQueue.push(...reads);
   pumpSpeech();
 }
@@ -840,6 +868,58 @@ enlargeDialog.addEventListener("click", (event) => {
 startBtn.addEventListener("click", start);
 stopBtn.addEventListener("click", stop);
 
+const TURNS = [0, 90, 180, 270];
+let turnIndex = 0;
+function rotatePicture() {
+  turnIndex = (turnIndex + 1) % TURNS.length;
+  const angle = TURNS[turnIndex];
+  videoEl.dataset.turn = angle ? String(angle) : "";
+  const label = angle ? `Rotate · ${angle}°` : "Rotate";
+  for (const button of [document.getElementById("rotateBtn"), document.getElementById("enlargeRotate")]) {
+    if (!button) continue;
+    button.textContent = label;
+    button.setAttribute("aria-label", angle
+      ? `Picture rotated ${angle} degrees. Rotate another 90 degrees.`
+      : "Rotate the picture 90 degrees.");
+  }
+}
+document.getElementById("rotateBtn").addEventListener("click", rotatePicture);
+document.getElementById("enlargeRotate").addEventListener("click", rotatePicture);
+
+let face = null;
+let flipping = false;
+function flipButtons() {
+  return [document.getElementById("flipBtn"), document.getElementById("enlargeFlip")];
+}
+function labelFace() {
+  const toFront = face !== "user";
+  const label = toFront ? "Front" : "Back";
+  const aria = toFront ? "Switch to the front camera." : "Switch to the back camera.";
+  for (const button of flipButtons()) {
+    if (!button) continue;
+    button.textContent = label;
+    button.setAttribute("aria-label", aria);
+  }
+}
+async function flipCamera() {
+  if (flipping || (startBtn.disabled && !activeConnection)) return;
+  flipping = true;
+  face = face === "user" ? "environment" : "user";
+  labelFace();
+  for (const button of flipButtons()) if (button) button.disabled = true;
+  try {
+    if (activeConnection) {
+      await stop();
+      await start();
+    }
+  } finally {
+    flipping = false;
+    for (const button of flipButtons()) if (button) button.disabled = false;
+  }
+}
+document.getElementById("flipBtn").addEventListener("click", flipCamera);
+document.getElementById("enlargeFlip").addEventListener("click", flipCamera);
+
 // Tab switching
 tabBtns.forEach(btn => {
   btn.addEventListener("click", () => {
@@ -849,6 +929,8 @@ tabBtns.forEach(btn => {
 
 // Camera selection change handler
 cameraInputs.cameraSelect.addEventListener("change", async (e) => {
+  face = null;
+  labelFace();
   const deviceId = e.target.value;
   if (deviceId) {
     await getCameraCapabilities(deviceId);

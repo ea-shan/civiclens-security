@@ -69,6 +69,7 @@
         .controls {
             display: flex;
             align-items: center;
+            flex-wrap: wrap;
             gap: 12px;
             margin-bottom: 16px;
         }
@@ -95,6 +96,12 @@
             outline: 2px solid var(--accent-hover);
             outline-offset: 2px;
         }
+        button.ghost {
+            background: transparent;
+            color: var(--text);
+            border: 1px solid var(--border);
+        }
+        button.ghost:hover:not(:disabled) { background: var(--surface); }
         button:active:not(:disabled) { transform: translateY(1px); }
         #status {
             font-family: ui-monospace, Monaco, Consolas, monospace;
@@ -369,6 +376,19 @@
             object-fit: cover;
             background: #14181f;
         }
+        /* ponytail: turns the picture only; the model still sees the camera's native orientation */
+        video[data-turn="90"],
+        video[data-turn="270"] {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: calc(100% * 9 / 16);
+            height: calc(100% * 16 / 9);
+            max-width: none;
+        }
+        video[data-turn="90"] { transform: translate(-50%, -50%) rotate(90deg); }
+        video[data-turn="180"] { transform: rotate(180deg); }
+        video[data-turn="270"] { transform: translate(-50%, -50%) rotate(270deg); }
         .enlarged-hint {
             position: absolute;
             inset: 0;
@@ -408,9 +428,15 @@
         .enlarge-bar {
             display: flex;
             justify-content: space-between;
+            flex-wrap: wrap;
             gap: 12px;
             align-items: center;
             padding: 12px 14px;
+        }
+        .enlarge-actions {
+            display: flex;
+            gap: 8px;
+            flex-shrink: 0;
         }
         .enlarge-bar h3 {
             margin: 0;
@@ -423,8 +449,10 @@
             min-height: 0;
         }
         .enlarge-stage {
+            position: relative;
             width: 100%;
             aspect-ratio: 16 / 9;
+            overflow: hidden;
             background: #14181f;
         }
         .enlarge-stage video { object-fit: contain; }
@@ -620,6 +648,8 @@
                 <div class="controls">
                     <button id="startBtn">Start Camera</button>
                     <button id="stopBtn" disabled>Stop</button>
+                    <button type="button" id="rotateBtn" class="ghost" aria-label="Rotate the picture 90 degrees">Rotate</button>
+                    <button type="button" id="flipBtn" class="ghost" aria-label="Switch to the front camera.">Front</button>
                     <div id="status">Idle</div>
                 </div>
 
@@ -675,7 +705,8 @@
                         <li>Auto rickshaw, and double riding only when two people sit in one vehicle box</li>
                         <li>Road accident, flood water, street garbage</li>
                         <li>Number plate box only. The plate text is not read.</li>
-            <li>A book, card, or page in view is read aloud.</li>
+                        <li>A book, card, or page in view is read aloud.</li>
+                        <li>A face is called angry, happy, sad, confused, or neutral. <a href="https://universe.roboflow.com/classroom-lzi7f/emotion-57ymy">Emotion</a>, CC BY 4.0.</li>
                     </ul>
                     <p>Speed is not in this workflow. One frame cannot show overspeeding.</p>
                 </section>
@@ -842,7 +873,11 @@
                 <p class="brand-kicker">CivicLens</p>
                 <h3 id="enlargeTitle"></h3>
             </div>
-            <button type="button" id="enlargeClose">Close</button>
+            <div class="enlarge-actions">
+                <button type="button" id="enlargeRotate" class="ghost" aria-label="Rotate the picture 90 degrees">Rotate</button>
+                <button type="button" id="enlargeFlip" class="ghost" aria-label="Switch to the front camera.">Front</button>
+                <button type="button" id="enlargeClose">Close</button>
+            </div>
         </div>
         <div class="enlarge-body">
             <div class="enlarge-main">
