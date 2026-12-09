@@ -7,6 +7,7 @@
 
 import { connectors, webrtc, streams } from '@roboflow/inference-sdk';
 import { decodeInferenceMessage, describeInference, inferencePayload, nextLines, speechLine } from './briefing.js';
+import { loadSessions, newSession, record, saveSession } from './sessions.js';
 
 // Get DOM elements
 const startBtn = document.getElementById("startBtn");
@@ -85,7 +86,7 @@ function getConfig() {
       workflowSpec: WORKFLOW_SPEC,
       imageInputName: "image",
       streamOutputNames: [streamOutput],
-      dataOutputNames: ["predictions", "count", "text", "emotions"],
+      dataOutputNames: ["predictions", "count", "text", "emotions", "helmets", "totos", "autos", "riders"],
       ...serverConfig
     };
   } else {
@@ -385,6 +386,33 @@ const WORKFLOW_SPEC = {
       "image": "$steps.emotion_boxes.image",
       "predictions": "$steps.emotion.predictions"
     },
+    // Universe models, CC BY 4.0. Validation mAP: helmet 97.3, e-rickshaw 97.5, auto 85.1, triple riding 94.9.
+    ...[
+      ["helmet", "helmet-and-no-helmet-rider-detection/5"],
+      ["toto", "e-rickshaw-detection-yfgdc/1"],
+      ["auto", "auto-rickshaw-9fpsm/3"],
+      ["rider", "triple-riding-model/3"]
+    ].flatMap(([name, modelId], index, list) => [
+      {
+        "type": "roboflow_core/roboflow_object_detection_model@v2",
+        "name": name,
+        "images": "$inputs.image",
+        "model_id": modelId,
+        "confidence": 0.5
+      },
+      {
+        "type": "roboflow_core/bounding_box_visualization@v1",
+        "name": `${name}_boxes`,
+        "image": index ? `$steps.${list[index - 1][0]}_labels.image` : "$steps.emotion_labels.image",
+        "predictions": `$steps.${name}.predictions`
+      },
+      {
+        "type": "roboflow_core/label_visualization@v1",
+        "name": `${name}_labels`,
+        "image": `$steps.${name}_boxes.image`,
+        "predictions": `$steps.${name}.predictions`
+      }
+    ]),
     {
       "type": "roboflow_core/property_definition@v1",
       "name": "property_definition",
@@ -410,7 +438,7 @@ const WORKFLOW_SPEC = {
       "type": "JsonField",
       "name": "labels",
       "coordinates_system": "own",
-      "selector": "$steps.emotion_labels.image"
+      "selector": "$steps.rider_labels.image"
     },
     {
       "type": "JsonField",
@@ -435,7 +463,13 @@ const WORKFLOW_SPEC = {
       "name": "emotions",
       "coordinates_system": "own",
       "selector": "$steps.emotion.predictions"
-    }
+    },
+    ...["helmet", "toto", "auto", "rider"].map((name) => ({
+      "type": "JsonField",
+      "name": `${name}s`,
+      "coordinates_system": "own",
+      "selector": `$steps.${name}.predictions`
+    }))
   ]
 };
 
@@ -529,6 +563,7 @@ async function start() {
     const connection = await connectWebcamToRoboflowWebRTC();
 
     activeConnection = connection;
+    beginSession();
     listenForInference(connection);
     const remoteStream = await connection.remoteStream();
     videoEl.srcObject = remoteStream;
@@ -576,6 +611,7 @@ async function stop() {
   } catch (err) {
     console.error("[UI] Cleanup error:", err);
   } finally {
+    endSession();
     activeConnection = null;
     videoEl.srcObject = null;
     startBtn.disabled = false;
@@ -612,9 +648,12 @@ const liveStage = document.getElementById("liveStage");
 const enlargedHint = document.getElementById("enlargedHint");
 const briefingNow = document.getElementById("briefingNow");
 const briefingTime = document.getElementById("briefingTime");
-const briefingFacts = document.getElementById("briefingFacts");
+const briefingCards = document.getElementById("briefingCards");
 const briefingLog = document.getElementById("briefingLog");
 const voiceToggle = document.getElementById("voiceToggle");
+const voiceLang = document.getElementById("voiceLang");
+const voiceNote = document.getElementById("voiceNote");
+const sessionList = document.getElementById("sessionList");
 const LIVE_DISPLAY = "dhansiri";
 const canSpeak = "speechSynthesis" in window;
 const BREATH_MS = 1100;
@@ -635,9 +674,154 @@ function blankSpeech() {
 }
 const transcript = [];
 const frameChunks = new Map();
+const VOICE_LANGS = { en: "en-IN", hi: "hi-IN", as: "as-IN" };
+let lang = localStorage.getItem("civiclens.lang") || "en";
+let wrongMarks = new Set();
+let session = null;
+let position = null;
+let geminiReady = false;
+let speechToken = 0;
+// iOS only lets an audio element play later if a tap started it first, so one element is reused.
+const speaker = new Audio();
+const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+let watchId = null;
+
+function beginSession() {
+  wrongMarks = new Set();
+  session = newSession(DISPLAYS[LIVE_DISPLAY], lang);
+  saveSession(session);
+  paintSessions();
+  if (!("geolocation" in navigator)) return;
+  watchId = navigator.geolocation.watchPosition((fix) => {
+    position = {
+      lat: Number(fix.coords.latitude.toFixed(6)),
+      lon: Number(fix.coords.longitude.toFixed(6)),
+      accuracyM: Math.round(fix.coords.accuracy)
+    };
+    if (session && !session.position) {
+      session.position = position;
+      saveSession(session);
+      paintSessions();
+    }
+  }, () => {}, { enableHighAccuracy: true, maximumAge: 30000 });
+}
+
+function endSession() {
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  if (!session) return;
+  session.endedAt = new Date().toISOString();
+  saveSession(session);
+  session = null;
+  paintSessions();
+}
+
+function logToSession(list, entry) {
+  if (!session) return;
+  record(session, list, { at: new Date().toISOString(), lang, ...(position || {}), ...entry });
+  saveSession(session);
+  paintSessions();
+}
+
+function toggleWrong(name) {
+  const marking = !wrongMarks.has(name);
+  if (marking) wrongMarks.add(name);
+  else wrongMarks.delete(name);
+  const row = latestBrief?.cards?.flatMap((card) => card.rows).find((item) => item.name === name);
+  logToSession("wrong", { name, marked: marking, confidence: row?.confidence ?? null, count: row?.count ?? null, seen: latestBrief?.headline || "" });
+  if (latestBrief?.payload) receiveFrame(latestBrief.payload, latestBrief.errors);
+  const hadFocus = briefingCards.contains(document.activeElement);
+  paintCards(latestBrief?.cards || [], true);
+  if (hadFocus) briefingCards.querySelector(`button[data-name="${CSS.escape(name)}"]`)?.focus();
+}
+
+function downloadSession(saved) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(saved, null, 2)], { type: "application/json" }));
+  link.download = `civiclens-${saved.id}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function paintSessions() {
+  if (!sessionList) return;
+  const saved = loadSessions();
+  if (!saved.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "No sessions yet. Each camera run is saved on this device.";
+    sessionList.replaceChildren(empty);
+    return;
+  }
+  sessionList.replaceChildren(...saved.slice(0, 8).map((item) => {
+    const row = document.createElement("li");
+    row.className = "session-row";
+    const text = document.createElement("div");
+    const time = document.createElement("time");
+    time.dateTime = item.startedAt;
+    time.textContent = new Date(item.startedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const where = item.position ? ` · ${item.position.lat}, ${item.position.lon}` : " · no location";
+    const live = item.endedAt ? "" : " · live";
+    text.append(time, document.createTextNode(` ${item.place}${where} · ${item.transcript.length} lines · ${item.wrong.length} marked${live}`));
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ghost";
+    button.textContent = "Download";
+    button.setAttribute("aria-label", `Download the ${item.place} session from ${time.textContent}`);
+    button.addEventListener("click", () => downloadSession(item));
+    row.append(text, button);
+    return row;
+  }));
+}
+
+let pressing = false;
+briefingCards.addEventListener("pointerdown", () => { pressing = true; });
+for (const type of ["pointerup", "pointercancel"]) {
+  briefingCards.addEventListener(type, () => setTimeout(() => { pressing = false; }));
+}
+
+function paintCards(cards, force = false) {
+  // Rebuilding mid-press or under keyboard focus would swallow a Wrong tap.
+  if (!force && (pressing || briefingCards.querySelector(":focus-visible"))) return;
+  briefingCards.replaceChildren(...cards.map((card) => {
+    const box = document.createElement("section");
+    box.className = "scene-card";
+    box.dataset.card = card.id;
+    const title = document.createElement("h4");
+    const total = card.rows.reduce((sum, row) => sum + row.count, 0);
+    title.append(document.createTextNode(card.title), Object.assign(document.createElement("span"), { textContent: String(total) }));
+    const list = document.createElement("ul");
+    list.append(...card.rows.map((row) => {
+      const item = document.createElement("li");
+      item.className = "scene-row";
+      item.dataset.wrong = String(row.wrong);
+      const name = document.createElement("span");
+      name.textContent = `${row.name} × ${row.count}`;
+      const confidence = document.createElement("small");
+      confidence.textContent = row.confidence ? `${Math.round(row.confidence * 100)}%` : "";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "ghost";
+      button.textContent = row.wrong ? "Undo" : "Wrong";
+      button.dataset.name = row.name;
+      button.setAttribute("aria-pressed", String(row.wrong));
+      button.setAttribute("aria-label", row.wrong ? `Unmark ${row.name}` : `Mark ${row.name} as a wrong identification`);
+      button.addEventListener("click", () => toggleWrong(row.name));
+      item.append(name, confidence, button);
+      return item;
+    }));
+    box.append(title, list);
+    return box;
+  }));
+}
 
 function unlockSpeech() {
-  if (!canSpeak || !voiceOn) return;
+  if (!voiceOn) return;
+  if (geminiReady && speaker.paused) {
+    speaker.onplay = speaker.onended = speaker.onerror = null;
+    speaker.src = SILENCE;
+    speaker.play().catch(() => {});
+  }
+  if (!canSpeak) return;
   const primer = new SpeechSynthesisUtterance(" ");
   primer.volume = 0;
   speechSynthesis.resume();
@@ -665,12 +849,16 @@ function receiveInference(message) {
   dataMessageCount++;
   dataCountEl.textContent = String(dataMessageCount);
   dataPreviewEl.textContent = JSON.stringify(data, null, 2);
-  const described = describeInference(data, DISPLAYS[LIVE_DISPLAY]);
+  receiveFrame(data, errors);
+}
+
+function receiveFrame(data, errors) {
+  const described = describeInference(data, DISPLAYS[LIVE_DISPLAY], { lang, ignored: wrongMarks });
   const brief = described.headline === "No inference yet." && errors.length
-    ? { headline: errors[0], spoken: `${DISPLAYS[LIVE_DISPLAY]}. ${errors[0]}`, facts: errors }
+    ? { headline: errors[0], spoken: `${DISPLAYS[LIVE_DISPLAY]}. ${errors[0]}`, facts: errors, cards: [] }
     : described;
-  latestBrief = { ...brief, at: new Date() };
-  if (currentDisplay === LIVE_DISPLAY && brief.headline !== "No inference yet.") absorb(brief);
+  latestBrief = { ...brief, payload: data, errors, at: new Date() };
+  if (brief.headline !== "No inference yet.") absorb(brief);
   else paintBriefing();
 }
 
@@ -679,7 +867,7 @@ function paintBriefing() {
   if (currentDisplay !== LIVE_DISPLAY) {
     briefingNow.textContent = `No camera here. Only ${DISPLAYS[LIVE_DISPLAY]} produces inference.`;
     briefingTime.textContent = "";
-    briefingFacts.replaceChildren();
+    briefingCards.replaceChildren();
     briefingLog.replaceChildren();
     if (voiceToggle) voiceToggle.disabled = true;
     return;
@@ -690,23 +878,19 @@ function paintBriefing() {
       ? "Waiting for the first inference."
       : "Start the camera. Inference shows up here.";
     briefingTime.textContent = "";
-    briefingFacts.replaceChildren();
+    briefingCards.replaceChildren();
   } else {
     const line = shownLine || latestBrief.scene || latestBrief.headline;
     if (briefingNow.textContent !== line) briefingNow.textContent = line;
     briefingTime.textContent = latestBrief.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    briefingFacts.replaceChildren(...latestBrief.facts.map((text) => {
-      const item = document.createElement("li");
-      item.textContent = text;
-      return item;
-    }));
+    paintCards(latestBrief.cards || []);
   }
   briefingLog.replaceChildren(...transcript.map((entry) => {
     const item = document.createElement("li");
     const time = document.createElement("time");
     time.dateTime = entry.at.toISOString();
     time.textContent = entry.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    item.append(time, document.createTextNode(entry.line));
+    item.append(time, document.createTextNode(entry.said || entry.line));
     return item;
   }));
 }
@@ -716,6 +900,8 @@ function stopVoice() {
   speakTimer = 0;
   speechQueue.length = 0;
   voiceBusy = false;
+  speechToken += 1;
+  speaker.pause();
   if (canSpeak) speechSynthesis.cancel();
   document.querySelector(".briefing")?.removeAttribute("data-speaking");
 }
@@ -727,6 +913,7 @@ function absorb(brief) {
     if (transcript[0]?.line === line.text) continue;
     transcript.unshift({ line: line.text, at: latestBrief?.at || new Date() });
     if (transcript.length > 12) transcript.length = 12;
+    logToSession("transcript", { kind: line.kind, line: line.text, alerts: brief.alerts || [], seen: brief.facts });
   }
   if (plan.lines.length) enqueue(plan.lines);
   paintBriefing();
@@ -764,28 +951,73 @@ function pumpSpeech() {
 
 function speakItem(item) {
   voiceBusy = true;
-  const utter = new SpeechSynthesisUtterance(speechLine(placeAnnounced, DISPLAYS[LIVE_DISPLAY], item.text));
+  const text = speechLine(placeAnnounced, DISPLAYS[LIVE_DISPLAY], item.text);
   placeAnnounced = true;
-  const voice = girlVoice();
-  utter.lang = voice?.lang || "en-US";
-  utter.voice = voice || undefined;
-  utter.rate = item.kind === "read" ? 0.86 : 0.94;
-  utter.pitch = voice ? 1 : 1.12;
+  const token = speechToken;
   const panel = document.querySelector(".briefing");
-  const finished = () => {
-    voiceBusy = false;
-    lastSpokenAt = Date.now();
-    panel?.removeAttribute("data-speaking");
-    pumpSpeech();
+  const voice = {
+    started(line) {
+      shownLine = line;
+      panel?.setAttribute("data-speaking", "true");
+      if (briefingNow && currentDisplay === LIVE_DISPLAY) briefingNow.textContent = line;
+    },
+    finished() {
+      if (token !== speechToken) return;
+      voiceBusy = false;
+      lastSpokenAt = Date.now();
+      panel?.removeAttribute("data-speaking");
+      pumpSpeech();
+    }
   };
-  utter.onstart = () => {
-    shownLine = item.text;
-    panel?.setAttribute("data-speaking", "true");
-    if (briefingNow && currentDisplay === LIVE_DISPLAY) briefingNow.textContent = item.text;
-  };
+  if (geminiReady) geminiSpeak(item, text, token, voice);
+  else browserSpeak(item, text, voice);
+}
+
+function browserSpeak(item, text, { started, finished }) {
+  if (!canSpeak) return finished();
+  const utter = new SpeechSynthesisUtterance(text);
+  const voice = pickVoice(lang);
+  utter.lang = voice?.lang || VOICE_LANGS[lang];
+  utter.voice = voice || undefined;
+  utter.rate = item.kind === "read" ? 0.9 : 1;
+  utter.onstart = () => started(item.text);
   utter.onend = finished;
   utter.onerror = finished;
   speechSynthesis.speak(utter);
+}
+
+async function geminiSpeak(item, text, token, voice) {
+  try {
+    const response = await fetch("/api/voice", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text, kind: item.kind, lang, facts: latestBrief?.facts || [] })
+    });
+    const reply = await response.json();
+    if (!response.ok) throw new Error(reply.error || `voice ${response.status}`);
+    if (token !== speechToken) return;
+    speaker.src = `data:${reply.mimeType};base64,${reply.audio}`;
+    speaker.onplay = () => voice.started(reply.line);
+    speaker.onended = voice.finished;
+    speaker.onerror = voice.finished;
+    noteSaid(item.text, reply.line);
+    await speaker.play();
+  } catch (error) {
+    if (token !== speechToken) return;
+    console.warn("[CivicLens] Gemini voice failed, using the browser voice:", error.message);
+    browserSpeak(item, text, voice);
+  }
+}
+
+function noteSaid(draft, said) {
+  const entry = transcript.find((item) => item.line === draft);
+  if (entry) entry.said = said;
+  const saved = session?.transcript.findLast((item) => item.line === draft);
+  if (saved) {
+    saved.said = said;
+    saveSession(session);
+  }
+  paintBriefing();
 }
 
 function openDisplay(displayId) {
@@ -793,6 +1025,7 @@ function openDisplay(displayId) {
   if (!name || !enlargeDialog) return;
   currentDisplay = displayId;
   enlargeTitle.textContent = name;
+  unlockSpeech();
   if (displayId !== LIVE_DISPLAY) {
     placeAnnounced = false;
     stopVoice();
@@ -849,17 +1082,84 @@ if (voiceToggle) {
     else pumpSpeech();
   });
 }
-function girlVoice() {
-  const english = speechSynthesis.getVoices().filter((item) => item.lang.toLowerCase().startsWith("en"));
-  return english.find((item) => /samantha/i.test(item.name))
-    || english.find((item) => /victoria|karen|moira|serena|fiona|tessa|kathy|allison|ava|susan|female/i.test(item.name))
+const NATURAL = /natural|neural|online|premium|enhanced|google/i;
+const FEMALE = /samantha|neerja|swara|lekha|kiyara|yashica|priyom|aditi|veena|victoria|karen|moira|serena|fiona|tessa|kathy|allison|ava|susan|female/i;
+
+function bestOf(voices) {
+  return voices.find((item) => NATURAL.test(item.name) && FEMALE.test(item.name))
+    || voices.find((item) => NATURAL.test(item.name))
+    || voices.find((item) => FEMALE.test(item.name))
+    || voices[0]
     || null;
 }
 
+function pickVoice(code) {
+  const voices = canSpeak ? speechSynthesis.getVoices() : [];
+  const tagged = (prefix) => voices.filter((item) => item.lang.toLowerCase().replace("_", "-").startsWith(prefix));
+  if (code === "en") {
+    const english = [...tagged("en-in"), ...tagged("en")];
+    return english.find((item) => NATURAL.test(item.name) && FEMALE.test(item.name))
+      || english.find((item) => /samantha/i.test(item.name))
+      || english.find((item) => FEMALE.test(item.name))
+      || bestOf(english);
+  }
+  // ponytail: few devices ship an Assamese voice; Bengali shares the script and reads it close, not exact.
+  if (code === "as") return bestOf(tagged("as")) || bestOf(tagged("bn"));
+  return bestOf(tagged(code));
+}
+
+function describeVoice() {
+  if (!voiceNote) return;
+  if (geminiReady) {
+    voiceNote.textContent = "Voice: Gemini. It words the commentary from the detections; the browser voice takes over if a request fails.";
+    return;
+  }
+  if (!canSpeak) {
+    voiceNote.textContent = "This browser cannot speak. The transcript still updates.";
+    return;
+  }
+  const voice = pickVoice(lang);
+  if (!voice) voiceNote.textContent = `No ${voiceLang.selectedOptions[0].textContent} voice on this device. Try Chrome or Edge, or read the transcript.`;
+  else if (lang === "as" && !voice.lang.toLowerCase().startsWith("as")) voiceNote.textContent = `No Assamese voice here. Using ${voice.name}, close but not exact.`;
+  else voiceNote.textContent = `Voice: ${voice.name}`;
+}
+
 if (canSpeak) {
-  speechSynthesis.addEventListener("voiceschanged", () => speechSynthesis.getVoices());
+  speechSynthesis.addEventListener("voiceschanged", describeVoice);
   speechSynthesis.getVoices();
 }
+
+voiceLang.value = lang in VOICE_LANGS ? lang : "en";
+lang = voiceLang.value;
+voiceLang.addEventListener("change", () => {
+  lang = voiceLang.value;
+  localStorage.setItem("civiclens.lang", lang);
+  stopVoice();
+  speechMemory = blankSpeech();
+  shownLine = "";
+  describeVoice();
+  if (latestBrief?.payload) receiveFrame(latestBrief.payload, latestBrief.errors);
+});
+describeVoice();
+paintSessions();
+
+const fullBtn = document.getElementById("enlargeFull");
+fullBtn.addEventListener("click", async () => {
+  if (document.fullscreenElement) {
+    await document.exitFullscreen();
+    return;
+  }
+  try {
+    await enlargeStage.requestFullscreen();
+    await screen.orientation?.lock?.("landscape").catch(() => {});
+  } catch {
+    // iPhone Safari only allows fullscreen on the video element itself.
+    videoEl.webkitEnterFullscreen?.();
+  }
+});
+document.addEventListener("fullscreenchange", () => {
+  fullBtn.textContent = document.fullscreenElement ? "Exit full view" : "Full view";
+});
 enlargeDialog.addEventListener("click", (event) => {
   if (event.target === enlargeDialog) closeEnlarge();
 });
@@ -958,6 +1258,8 @@ fetch('/api/health')
   .then(res => res.json())
   .then(data => {
     console.log('[UI] Server health:', data);
+    geminiReady = !!data.geminiConfigured;
+    describeVoice();
     if (!data.apiKeyConfigured) {
       console.warn('[UI] Warning: Server API key not configured');
     }

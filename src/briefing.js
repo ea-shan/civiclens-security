@@ -14,28 +14,141 @@ function label(key) {
   return NAMES[key] || String(key).replace(/_/g, " ");
 }
 
-const FEELINGS = new Set([
-  "angry", "happy", "sad", "confused", "neutral", "fearful", "disgusted", "surprised", "smiling"
-]);
+export const LANGUAGES = { en: "English", hi: "हिन्दी", as: "অসমীয়া" };
+
+const FEELINGS = {
+  angry: { hi: "गुस्से में", as: "খঙাল" },
+  happy: { hi: "खुश", as: "সুখী" },
+  sad: { hi: "उदास", as: "দুখী" },
+  confused: { hi: "उलझन में", as: "বিভ্ৰান্ত" },
+  neutral: { hi: "शांत", as: "শান্ত" },
+  fearful: { hi: "डरा हुआ", as: "ভয়াতুৰ" },
+  disgusted: { hi: "नाराज़", as: "বিৰক্ত" },
+  surprised: { hi: "हैरान", as: "আচৰিত" },
+  smiling: { hi: "मुस्कुराता", as: "হাঁহিমুখীয়া" }
+};
+
+// en: [one, many] (default adds "s"), hi: noun, as: [noun, classifier] (default "টা").
+// quiet rows show on cards but are never spoken; alert rows lead the commentary.
+const VOCAB = {
+  person: { en: ["person", "people"], hi: "व्यक्ति", as: ["মানুহ", "জন"], group: "people" },
+  car: { hi: "कार", as: ["গাড়ী", "খন"], group: "vehicles" },
+  bus: { en: ["bus", "buses"], hi: "बस", as: ["বাছ", "খন"], group: "vehicles" },
+  truck: { hi: "ट्रक", as: ["ট্ৰাক", "খন"], group: "vehicles" },
+  train: { hi: "ट्रेन", as: ["ৰে'ল", "খন"], group: "vehicles" },
+  boat: { hi: "नाव", as: ["নাও", "খন"], group: "vehicles" },
+  airplane: { hi: "हवाई जहाज़", as: ["উৰাজাহাজ", "খন"], group: "vehicles" },
+  "number plate": { hi: "नंबर प्लेट", as: ["নম্বৰ প্লেট", "খন"], group: "vehicles", quiet: true },
+  motorcycle: { hi: "बाइक", as: ["বাইক", "খন"], group: "bikes" },
+  bicycle: { hi: "साइकिल", as: ["চাইকেল", "খন"], group: "bikes" },
+  "rider with a helmet": { en: ["rider with a helmet", "riders with helmets"], hi: "हेलमेट पहने सवार", as: ["হেলমেট পিন্ধা আৰোহী", "জন"], group: "bikes" },
+  "rider without a helmet": { en: ["rider without a helmet", "riders without helmets"], hi: "बिना हेलमेट सवार", as: ["হেলমেট নোহোৱা আৰোহী", "জন"], group: "bikes", alert: true },
+  "single rider": { group: "bikes", quiet: true },
+  "two riders": { group: "bikes", quiet: true },
+  "three riders": { en: ["bike with three riders", "bikes with three riders"], hi: "तीन सवारी वाली बाइक", as: ["তিনিজন উঠা বাইক", "খন"], group: "bikes", alert: true },
+  "auto rickshaw": { hi: "ऑटो रिक्शा", as: ["অটো ৰিক্সা", "খন"], group: "rickshaws" },
+  "e-rickshaw": { hi: "ई-रिक्शा", as: ["ই-ৰিক্সা", "খন"], group: "rickshaws" },
+  "overcrowded e-rickshaw": { hi: "ओवरलोड ई-रिक्शा", as: ["অতিৰিক্ত যাত্ৰী থকা ই-ৰিক্সা", "খন"], group: "rickshaws", alert: true },
+  "traffic light": { hi: "ट्रैफिक लाइट", as: ["ট্ৰেফিক লাইট", "টা"] },
+  dog: { hi: "कुत्ता", as: ["কুকুৰ", "টা"] },
+  cow: { hi: "गाय", as: ["গৰু", "জনী"] },
+  bird: { hi: "पक्षी", as: ["চৰাই", "টা"] },
+  umbrella: { hi: "छाता", as: ["ছাতি", "খন"] },
+  backpack: { hi: "बैग", as: ["বেগ", "টা"] },
+  handbag: { hi: "हैंडबैग", as: ["হাতবেগ", "টা"] },
+  bottle: { hi: "बोतल", as: ["বটল", "টা"] },
+  chair: { hi: "कुर्सी", as: ["চকী", "খন"] },
+  bed: { hi: "बिस्तर", as: ["বিচনা", "খন"] },
+  book: { hi: "किताब", as: ["কিতাপ", "খন"] },
+  "cell phone": { hi: "मोबाइल", as: ["ম'বাইল", "টা"] },
+  laptop: { hi: "लैपटॉप", as: ["লেপটপ", "টা"] },
+  TV: { hi: "टीवी", as: ["টিভি", "টা"] },
+  refrigerator: { hi: "फ्रिज", as: ["ফ্ৰিজ", "টা"] }
+};
+
+const ALIASES = {
+  "without helmet": "rider without a helmet",
+  "with helmet": "rider with a helmet",
+  licence: "number plate",
+  license: "number plate",
+  "double rider": "two riders",
+  "triple rider": "three riders",
+  "e rickshaw": "e-rickshaw",
+  tv: "TV",
+  smile: "smiling",
+  fear: "fearful",
+  disgust: "disgusted",
+  surprise: "surprised"
+};
+
+export const GROUPS = [
+  ["alerts", "Alerts"],
+  ["people", "People"],
+  ["bikes", "Bikes and riders"],
+  ["rickshaws", "Rickshaws"],
+  ["vehicles", "Vehicles"],
+  ["faces", "Faces"],
+  ["objects", "Objects"]
+];
+
+const SAY = {
+  en: {
+    see: ["Right now I can see {}.", "Looks like {} in view.", "I'm seeing {}.", "I can spot {}."],
+    alert: "Heads up, {}.",
+    face: ["The face looks {}.", "The faces look {}."],
+    read: "It reads: {}",
+    objects: (n) => `${n} ${n === 1 ? "object" : "objects"} in frame.`,
+    clear: "Clear frame.",
+    and: "and"
+  },
+  hi: {
+    see: ["अभी कैमरे में {}।", "यहाँ नज़र आ रहा है: {}।", "देखिए, सामने {}।"],
+    alert: "ध्यान दीजिए, {}।",
+    face: ["चेहरा {} लग रहा है।", "चेहरे {} लग रहे हैं।"],
+    read: "लिखा है: {}",
+    objects: (n) => `फ्रेम में ${n} चीज़ें।`,
+    clear: "फ्रेम खाली है।",
+    and: "और"
+  },
+  as: {
+    see: ["এতিয়া মই {} দেখিছোঁ।", "ইয়াত {} দেখা গৈছে।", "চাওক, সন্মুখত {}।"],
+    alert: "সাৱধান, {}।",
+    face: ["মুখখন {} যেন লাগিছে।", "মুখবোৰ {} যেন লাগিছে।"],
+    read: "লিখা আছে: {}",
+    objects: (n) => `ফ্ৰেমত ${n} টা বস্তু।`,
+    clear: "ফ্ৰেম খালী।",
+    and: "আৰু"
+  }
+};
+
+function fill(template, value) {
+  return template.replace("{}", value);
+}
+
+// Same content always picks the same opener, so nextLines still sees a stable line.
+function opener(options, key) {
+  let hash = 0;
+  for (const char of key) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return options[hash % options.length];
+}
 
 function spokenName(name) {
   const text = String(name).replace(/[_-]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
-  if (text.includes("rickshaw")) return "rickshaw";
-  if (text === "tv") return "TV";
-  if (text === "smile") return "smiling";
-  if (text === "fear") return "fearful";
-  if (text === "disgust") return "disgusted";
-  if (text === "surprise") return "surprised";
+  if (ALIASES[text]) return ALIASES[text];
+  if (text.includes("rickshaw")) return text.startsWith("e ") ? "e-rickshaw" : "auto rickshaw";
   return text;
 }
 
-function moodLine(feelings) {
+function moodLine(feelings, lang) {
   if (!feelings.length) return "";
   const total = feelings.reduce((sum, [, count]) => sum + count, 0);
   const names = [];
-  for (const [name] of feelings) if (!names.includes(name)) names.push(name);
+  for (const [name] of feelings) {
+    const word = lang === "en" ? name : FEELINGS[name]?.[lang] || name;
+    if (!names.includes(word)) names.push(word);
+  }
   // ponytail: one line for every face; split per box if two people need separate lines
-  return `${total > 1 ? "The faces look" : "The face looks"} ${joinAnd(names)}`;
+  return fill(SAY[lang].face[total > 1 ? 1 : 0], joinAnd(names, lang));
 }
 
 function plural(name) {
@@ -44,13 +157,50 @@ function plural(name) {
   return `${name}s`;
 }
 
-function countPhrase(count, name) {
-  return count === 1 ? `a ${name}` : `${count} ${plural(name)}`;
+function countPhrase(count, name, lang = "en") {
+  const words = VOCAB[name] || {};
+  if (lang === "hi") return `${count === 1 ? "एक" : count} ${words.hi || name}`;
+  if (lang === "as") {
+    const [noun, unit] = words.as || [name, "টা"];
+    return count === 1 ? `এ${unit} ${noun}` : `${count} ${unit} ${noun}`;
+  }
+  const [one, many] = words.en || [name, plural(name)];
+  return count === 1 ? `${/^[aeiou]/i.test(one) ? "an" : "a"} ${one}` : `${count} ${many}`;
 }
 
-function joinAnd(items) {
+function joinAnd(items, lang = "en") {
   if (items.length <= 1) return items[0] || "";
-  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+  return `${items.slice(0, -1).join(", ")} ${SAY[lang].and} ${items.at(-1)}`;
+}
+
+// ponytail: an e-rickshaw seats 4 plus the driver; counts person centres inside its box.
+// Hidden passengers undercount, so it misses more than it false-alarms. Upgrade: train an "overcrowded" class.
+const TOTO_LIMIT = 5;
+function overcrowdedTotos(detections) {
+  const people = detections.filter((item) => item.name === "person" && Number.isFinite(item.x));
+  return detections.filter((toto) => toto.name === "e-rickshaw" && toto.width > 0).filter((toto) => {
+    const inside = people.filter((person) =>
+      Math.abs(person.x - toto.x) <= toto.width * 0.55 && Math.abs(person.y - toto.y) <= toto.height * 0.55);
+    return inside.length > TOTO_LIMIT;
+  }).length;
+}
+
+function groupOf(name) {
+  if (VOCAB[name]?.alert) return "alerts";
+  if (FEELINGS[name]) return "faces";
+  return VOCAB[name]?.group || "objects";
+}
+
+function buildCards(detections, ignored) {
+  const rows = new Map();
+  for (const item of detections) {
+    const row = rows.get(item.name) || { name: item.name, count: 0, confidence: 0, wrong: ignored.has(item.name) };
+    row.count += 1;
+    row.confidence = Math.max(row.confidence, item.confidence || 0);
+    rows.set(item.name, row);
+  }
+  return GROUPS.map(([id, title]) => ({ id, title, rows: [...rows.values()].filter((row) => groupOf(row.name) === id) }))
+    .filter((card) => card.rows.length);
 }
 
 function sentence(text) {
@@ -88,7 +238,14 @@ function walk(value, key, found, depth) {
     }
     const classes = value.map((item) => item && (item.class || item.class_name || item.label));
     if (value.length && classes.every((name) => typeof name === "string")) {
-      found.detections.push(...classes);
+      value.forEach((item, index) => found.detections.push({
+        name: spokenName(classes[index]),
+        confidence: item.confidence,
+        x: item.x,
+        y: item.y,
+        width: item.width,
+        height: item.height
+      }));
       return;
     }
     for (const item of value) walk(item, key, found, depth + 1);
@@ -155,21 +312,20 @@ export async function decodeInferenceMessage(buffer, pending = new Map()) {
   return JSON.parse(text);
 }
 
-export function describeInference(payload, place = "This camera") {
+export function describeInference(payload, place = "This camera", { lang = "en", ignored = new Set() } = {}) {
+  const say = SAY[lang] || SAY.en;
+  if (!SAY[lang]) lang = "en";
   const found = { detections: [], numbers: [], flags: [], texts: [] };
   walk(payload, "", found, 0);
+  const crowded = overcrowdedTotos(found.detections);
+  for (let index = 0; index < crowded; index += 1) found.detections.push({ name: "overcrowded e-rickshaw" });
 
   const tallies = new Map();
-  for (const name of found.detections) {
-    const spoken = spokenName(name);
-    tallies.set(spoken, (tallies.get(spoken) || 0) + 1);
-  }
-  const things = [];
-  const feelings = [];
-  for (const entry of tallies) (FEELINGS.has(entry[0]) ? feelings : things).push(entry);
-  const classNames = new Set(tallies.keys());
-  const thingCount = things.reduce((sum, [, count]) => sum + count, 0);
-
+  for (const { name } of found.detections) tallies.set(name, (tallies.get(name) || 0) + 1);
+  const spoken = [...tallies].filter(([name]) => !ignored.has(name) && !VOCAB[name]?.quiet);
+  const feelings = spoken.filter(([name]) => FEELINGS[name]);
+  const warnings = spoken.filter(([name]) => VOCAB[name]?.alert);
+  const things = spoken.filter(([name]) => !FEELINGS[name] && !VOCAB[name]?.alert);
   const facts = [...tallies].map(([name, count]) => `${name}: ${count}`);
   for (const [key, on] of found.flags) facts.push(`${label(key)}: ${on ? "yes" : "no"}`);
 
@@ -178,37 +334,44 @@ export function describeInference(payload, place = "This camera") {
   for (const [key, count] of found.numbers) {
     if (seen.has(key)) continue;
     seen.add(key);
-    if (classNames.has(key.toLowerCase())) continue;
-    if (tallies.size && (key === "count" || key === "output") && (count === found.detections.length || count === thingCount)) continue;
+    if (tallies.has(key.toLowerCase())) continue;
+    if (tallies.size && (key === "count" || key === "output")) continue;
     facts.push(`${label(key)}: ${count}`);
     if (count !== 0 && key !== "count" && key !== "output") extra.push(`${count} ${count === 1 ? label(key) : plural(label(key))}`);
   }
+  const flagged = found.flags.filter(([, on]) => on).map(([key]) => label(key));
 
-  const clauses = [];
+  const lines = [];
+  const alertList = [...warnings.map(([name, count]) => countPhrase(count, name, lang)), ...flagged];
+  if (alertList.length) lines.push(fill(say.alert, joinAnd(alertList, lang)));
   const total = found.numbers.find(([key]) => key === "count" || key === "output");
   if (things.length) {
-    clauses.push(joinAnd(things.map(([name, count]) => countPhrase(count, name))));
-  } else if (!feelings.length && total && total[1] !== 0) {
-    clauses.push(`${total[1]} ${total[1] === 1 ? "object" : "objects"} in frame`);
+    const list = joinAnd(things.map(([name, count]) => countPhrase(count, name, lang)), lang);
+    lines.push(fill(opener(say.see, list), list));
+  } else if (!tallies.size && total && total[1] !== 0) {
+    lines.push(say.objects(total[1]));
   }
-  if (extra.length) clauses.push(joinAnd(extra));
-  const alerts = found.flags.filter(([, on]) => on).map(([key]) => label(key));
-  if (alerts.length) clauses.push(joinAnd(alerts));
-  const sceneBody = clauses.join(". ");
-  const lead = things.length ? "I see " : "";
-  const scene = sceneBody ? sentence(`${lead}${sceneBody}`) : "";
-  const mood = moodLine(feelings);
-  if (mood) clauses.push(mood);
+  if (extra.length) lines.push(sentence(joinAnd(extra, lang)));
+  const scene = lines.join(" ");
+  const mood = moodLine(feelings, lang);
   const reading = readText(found.texts);
-  if (reading) {
-    clauses.push(`It reads: ${reading}`);
-    facts.push(`text: ${reading}`);
-  }
+  if (reading) facts.push(`text: ${reading}`);
 
   const heard = found.detections.length + found.numbers.length + found.flags.length + found.texts.length > 0;
-  const body = clauses.length ? clauses.join(". ") : (heard ? "Clear frame" : "No inference yet");
-  const headline = sentence(`${lead}${body}`);
-  return { headline, spoken: `${place}. ${headline}`, facts, scene, mood: mood ? sentence(mood) : "", reading };
+  const said = [scene, mood, reading ? sentence(fill(say.read, reading)) : ""].filter(Boolean).join(" ");
+  const headline = said || (heard ? say.clear : "No inference yet.");
+  const cards = buildCards(found.detections, ignored);
+  return {
+    headline,
+    spoken: `${place}. ${headline}`,
+    facts,
+    scene,
+    mood,
+    reading,
+    cards,
+    alerts: alertList,
+    readLead: say.read
+  };
 }
 
 function wordOverlap(known, incoming) {
@@ -274,7 +437,7 @@ export function nextLines(memory, brief) {
       const piece = freshReading(state.reading, chosen);
       if (piece) {
         const beats = readingBeats(piece.text);
-        if (piece.lead) beats[0] = `It reads: ${beats[0]}`;
+        if (piece.lead) beats[0] = fill(brief?.readLead || SAY.en.read, beats[0]);
         for (const text of beats) lines.push({ kind: "read", text });
         state.reading = chosen;
       } else state.reading = state.reading.length >= chosen.length ? state.reading : chosen;
@@ -299,7 +462,8 @@ async function checkBriefing() {
     count: 3,
     predictions: [{ class: "car" }, { class: "car" }, { class: "person" }]
   }, "Dhansiri ghat");
-  if (cars.headline !== "I see 2 cars and a person.") throw new Error(cars.headline);
+  if (!cars.headline.includes("2 cars and a person")) throw new Error(cars.headline);
+  if (describeInference({ predictions: [{ class: "car" }, { class: "car" }, { class: "person" }] }).headline !== cars.headline) throw new Error("opener not stable");
   if (cars.facts.includes("objects: 3")) throw new Error(cars.facts.join("|"));
 
   const alerts = describeInference({ alerts: { double_ride: true, garbage: 0 } }, "Dhansiri ghat");
@@ -311,7 +475,7 @@ async function checkBriefing() {
     predictions: [{ class: "car" }],
     alerts: { flood: 1 }
   }, "Dhansiri ghat");
-  if (mixed.headline !== "I see a car. 1 flood.") throw new Error(mixed.headline);
+  if (!mixed.headline.includes("a car") || !mixed.headline.endsWith(" 1 flood.")) throw new Error(mixed.headline);
 
   const room = describeInference({
     count: 4,
@@ -325,18 +489,50 @@ async function checkBriefing() {
       ]
     }
   }, "Dhansiri ghat");
-  if (room.headline !== "I see a person, a bed, a refrigerator and a car.") throw new Error(room.headline);
+  if (!room.headline.includes("a person, a bed, a refrigerator and a car")) throw new Error(room.headline);
   if (room.spoken.includes("640") || room.spoken.includes("0.9")) throw new Error(room.spoken);
 
   const rickshaw = describeInference({ predictions: [{ class: "Auto Rickshaw" }, { class: "person" }] }, "Dhansiri ghat");
-  if (rickshaw.headline !== "I see a rickshaw and a person.") throw new Error(rickshaw.headline);
+  if (!rickshaw.headline.includes("an auto rickshaw and a person")) throw new Error(rickshaw.headline);
+
+  const road = describeInference({
+    predictions: [{ class: "motorcycle" }],
+    helmets: [{ class: "Without Helmet" }, { class: "licence" }],
+    riders: [{ class: "triple_rider" }]
+  });
+  if (!road.scene.startsWith("Heads up, a rider without a helmet and a bike with three riders.")) throw new Error(road.scene);
+  if (road.scene.includes("plate")) throw new Error(road.scene);
+  if (!road.scene.includes("a motorcycle")) throw new Error(road.scene);
+  const bikes = road.cards.find((card) => card.id === "bikes");
+  if (!bikes || bikes.rows[0].name !== "motorcycle") throw new Error(JSON.stringify(road.cards));
+  if (!road.cards.find((card) => card.id === "vehicles")?.rows.some((row) => row.name === "number plate")) throw new Error("plate card");
+  if (road.cards[0].id !== "alerts" || road.cards[0].rows.length !== 2) throw new Error(JSON.stringify(road.cards[0]));
+
+  const passengers = Array.from({ length: 6 }, (_, index) => ({ class: "person", x: 100 + index * 5, y: 100, width: 20, height: 40, confidence: 0.8 }));
+  const packed = describeInference({ predictions: passengers, totos: [{ class: "E-Rickshaw", x: 110, y: 100, width: 80, height: 90, confidence: 0.9 }] });
+  if (!packed.scene.startsWith("Heads up, an overcrowded e-rickshaw.")) throw new Error(packed.scene);
+  const roomy = describeInference({ predictions: passengers.slice(0, 5), totos: [{ class: "E-Rickshaw", x: 110, y: 100, width: 80, height: 90 }] });
+  if (roomy.scene.includes("overcrowded")) throw new Error(roomy.scene);
+  const far = describeInference({ predictions: passengers.map((person) => ({ ...person, x: person.x + 400 })), totos: [{ class: "E-Rickshaw", x: 110, y: 100, width: 80, height: 90 }] });
+  if (far.scene.includes("overcrowded")) throw new Error(far.scene);
+
+  const hindi = describeInference({ predictions: [{ class: "car" }, { class: "person" }, { class: "person" }], helmets: [{ class: "Without Helmet" }] }, "Dhansiri ghat", { lang: "hi" });
+  if (!hindi.scene.startsWith("ध्यान दीजिए, एक बिना हेलमेट सवार।") || !hindi.scene.includes("एक कार और 2 व्यक्ति")) throw new Error(hindi.scene);
+  const assamese = describeInference({ predictions: [{ class: "car" }, { class: "person" }, { class: "person" }], emotions: [{ class: "Happy" }] }, "Dhansiri ghat", { lang: "as" });
+  if (!assamese.scene.includes("এখন গাড়ী আৰু 2 জন মানুহ") || assamese.mood !== "মুখখন সুখী যেন লাগিছে।") throw new Error(`${assamese.scene} ${assamese.mood}`);
+  if (describeInference({ text: "Civic Lens Ward office" }, "x", { lang: "hi" }).headline !== "लिखा है: Civic Lens Ward office.") throw new Error("hindi reading");
+
+  const marked = describeInference({ predictions: [{ class: "car", confidence: 0.4 }, { class: "person" }] }, "x", { ignored: new Set(["car"]) });
+  if (marked.scene.includes("car") || !marked.scene.includes("a person")) throw new Error(marked.scene);
+  const carRow = marked.cards.find((card) => card.id === "vehicles").rows[0];
+  if (!carRow.wrong || carRow.confidence !== 0.4) throw new Error(JSON.stringify(carRow));
 
   const mood = describeInference({
     predictions: [{ class: "person" }],
     emotions: [{ class: "Happy" }, { class: "Angry" }]
   }, "Dhansiri ghat");
-  if (mood.scene !== "I see a person.") throw new Error(mood.scene);
-  if (mood.headline !== "I see a person. The faces look happy and angry.") throw new Error(mood.headline);
+  if (!mood.scene.includes("a person")) throw new Error(mood.scene);
+  if (mood.headline !== `${mood.scene} The faces look happy and angry.`) throw new Error(mood.headline);
   const oneFace = describeInference({ emotions: [{ class: "Sad" }] }, "Dhansiri ghat");
   if (oneFace.headline !== "The face looks sad.") throw new Error(oneFace.headline);
   if (oneFace.mood !== "The face looks sad.") throw new Error(oneFace.mood);
@@ -373,7 +569,7 @@ async function checkBriefing() {
     predictions: [{ class: "book" }],
     text: "Civic Lens\nWard office"
   }, "Dhansiri ghat");
-  if (page.headline !== "I see a book. It reads: Civic Lens Ward office.") throw new Error(page.headline);
+  if (!page.headline.includes("a book") || !page.headline.endsWith(". It reads: Civic Lens Ward office.")) throw new Error(page.headline);
 
   const card = describeInference({ text: ["Hello", "from the card"] }, "Dhansiri ghat");
   if (card.headline !== "It reads: Hello from the card.") throw new Error(card.headline);
@@ -402,7 +598,7 @@ async function checkBriefing() {
   let plan = nextLines({}, roomBrief);
   if (plan.lines.length) throw new Error("scene spoken before it settled");
   plan = nextLines(plan.memory, roomBrief);
-  if (plan.lines.map((line) => line.text).join("|") !== "I see a person and a bed.") throw new Error(plan.lines.map((line) => line.text).join("|"));
+  if (plan.lines.map((line) => line.text).join("|") !== roomBrief.scene) throw new Error(plan.lines.map((line) => line.text).join("|"));
   const faceBrief = describeInference({
     predictions: [{ class: "person" }, { class: "bed" }],
     emotions: [{ class: "Happy" }]

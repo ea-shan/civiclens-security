@@ -435,8 +435,8 @@
         }
         .enlarge-actions {
             display: flex;
+            flex-wrap: wrap;
             gap: 8px;
-            flex-shrink: 0;
         }
         .enlarge-bar h3 {
             margin: 0;
@@ -521,6 +521,69 @@
             color: var(--muted);
             font-size: 12px;
             letter-spacing: 0.04em;
+        }
+        .enlarge-stage:fullscreen {
+            width: 100vw;
+            height: 100vh;
+            aspect-ratio: auto;
+        }
+        .lang-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 12px;
+            font-size: 14px;
+        }
+        .lang-row select {
+            flex: 1;
+            min-height: 44px;
+            padding: 0 10px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--bg);
+            color: var(--text);
+            font: inherit;
+        }
+        .scene-card {
+            margin-top: 10px;
+            padding: 8px 10px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+        }
+        .scene-card[data-card="alerts"] { border-color: #c2683f; }
+        .scene-card h4 {
+            display: flex;
+            justify-content: space-between;
+            margin: 0;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        .briefing .scene-card ul { margin-top: 4px; }
+        .briefing .scene-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .scene-row span { flex: 1; }
+        .scene-row small {
+            color: var(--muted);
+            font-family: "IBM Plex Mono", ui-monospace, monospace;
+        }
+        .scene-row[data-wrong="true"] span {
+            text-decoration: line-through;
+            color: var(--muted);
+        }
+        .scene-row button, .session-row button {
+            min-height: 44px;
+            padding: 4px 10px;
+            font-size: 13px;
+            cursor: pointer;
+        }
+        .briefing .session-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
         }
         @media (max-width: 800px) {
             .enlarge-body { grid-template-columns: 1fr; }
@@ -698,17 +761,18 @@
 
                 <section class="workflow-card" aria-labelledby="workflowHeading">
                     <h2 id="workflowHeading">CivicLens street alerts</h2>
-                    <p id="workflowStatus">Saved as a draft: <a href="https://app.roboflow.com/FVz2GmFNsBQV6IvfysoisfumSj43/solutions/chat?workflowUrl=civic-street-alerts-1796756560664">Civic street alerts</a>. Start Camera still uses the fast example. Switch to Custom Workflow after the draft is published. Seven models on one frame will be slow.</p>
+                    <p id="workflowStatus">Start Camera runs these models on every frame. The first frames take a few seconds while the models load. Flood, accident, and garbage stay in the <a href="https://app.roboflow.com/FVz2GmFNsBQV6IvfysoisfumSj43/solutions/chat?workflowUrl=civic-street-alerts-1796756560664">Civic street alerts</a> draft.</p>
                     <ul>
                         <li>Cars, trucks, buses, motorcycles, bicycles, people</li>
-                        <li>Rider without a helmet</li>
-                        <li>Auto rickshaw, and double riding only when two people sit in one vehicle box</li>
-                        <li>Road accident, flood water, street garbage</li>
+                        <li>Rider with or without a helmet. <a href="https://universe.roboflow.com/gw-khadatkar-and-sv-wasule/helmet-and-no-helmet-rider-detection">Helmet model</a>, mAP 97%.</li>
+                        <li>Three people on one bike. <a href="https://universe.roboflow.com/suseendrakumars-workspace/triple-riding-model">Triple riding</a>, mAP 95%.</li>
+                        <li>E-rickshaw (toto) and auto rickshaw. <a href="https://universe.roboflow.com/vit-hih6y/e-rickshaw-detection-yfgdc">E-rickshaw</a>, mAP 97%. <a href="https://universe.roboflow.com/autorickshaw-detection/auto-rickshaw-9fpsm">Auto</a>, mAP 85%.</li>
+                        <li>Overcrowded e-rickshaw: more than five people inside one e-rickshaw box. Hidden passengers are missed.</li>
                         <li>Number plate box only. The plate text is not read.</li>
                         <li>A book, card, or page in view is read aloud.</li>
                         <li>A face is called angry, happy, sad, confused, or neutral. <a href="https://universe.roboflow.com/classroom-lzi7f/emotion-57ymy">Emotion</a>, CC BY 4.0.</li>
                     </ul>
-                    <p>Speed is not in this workflow. One frame cannot show overspeeding.</p>
+                    <p>All models are from Roboflow Universe, CC BY 4.0. Tap Wrong on any card row to mark a bad identification; it is saved with the session and left out of the commentary. Speed is not detected. One frame cannot show overspeeding.</p>
                 </section>
 
                 <div class="data-preview">
@@ -876,6 +940,7 @@
             <div class="enlarge-actions">
                 <button type="button" id="enlargeRotate" class="ghost" aria-label="Rotate the picture 90 degrees">Rotate</button>
                 <button type="button" id="enlargeFlip" class="ghost" aria-label="Switch to the front camera.">Front</button>
+                <button type="button" id="enlargeFull" class="ghost">Full view</button>
                 <button type="button" id="enlargeClose">Close</button>
             </div>
         </div>
@@ -889,11 +954,22 @@
                     <p id="briefingLabel" class="brand-kicker">Live inference</p>
                     <button type="button" id="voiceToggle" aria-pressed="true">Voice on</button>
                 </div>
+                <div class="lang-row">
+                    <label for="voiceLang">Commentary</label>
+                    <select id="voiceLang">
+                        <option value="en">English</option>
+                        <option value="hi" lang="hi">हिन्दी</option>
+                        <option value="as" lang="as">অসমীয়া</option>
+                    </select>
+                </div>
+                <p id="voiceNote" class="briefing-time"></p>
                 <p id="briefingNow" aria-live="polite">Start the camera. Inference shows up here.</p>
                 <p id="briefingTime" class="briefing-time"></p>
-                <ul id="briefingFacts"></ul>
+                <div id="briefingCards"></div>
                 <p class="briefing-label">Transcript</p>
                 <ol id="briefingLog"></ol>
+                <p class="briefing-label">Saved sessions</p>
+                <ol id="sessionList"></ol>
             </aside>
         </div>
     </dialog>

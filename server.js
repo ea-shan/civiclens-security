@@ -116,6 +116,108 @@ app.post('/api/init-webrtc', async (req, res) => {
   }
 });
 
+const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-3.8-flash';
+const GEMINI_TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
+const GEMINI_VOICE = process.env.GEMINI_VOICE || 'Kore';
+const VOICE_LANGUAGES = { en: 'Indian English', hi: 'Hindi in Devanagari script', as: 'Assamese in Assamese script' };
+const VOICE_LIMIT_PER_MINUTE = 30;
+const voiceCalls = [];
+
+// ponytail: one global window for the whole server. Per-visitor limits if the site gets real traffic.
+function voiceAllowed(now = Date.now()) {
+  while (voiceCalls.length && now - voiceCalls[0] > 60000) voiceCalls.shift();
+  if (voiceCalls.length >= VOICE_LIMIT_PER_MINUTE) return false;
+  voiceCalls.push(now);
+  return true;
+}
+
+function commentaryPrompt(lang) {
+  return [
+    `You are CivicLens, a warm woman giving live street commentary from a camera in Golaghat, Assam.`,
+    `Rewrite the draft as one or two short spoken sentences (at most 30 words) in ${VOICE_LANGUAGES[lang]}.`,
+    'Sound like a friendly human commentator, not a list. Safety alerts come first.',
+    'Use only what the draft and detections say. Never add objects, counts, names, places, or plate numbers.',
+    'Reply with the sentences only.'
+  ].join(' ');
+}
+
+// Browsers can't play raw PCM, so 16-bit mono PCM gets a WAV header.
+function playableAudio(data, mimeType = 'audio/wav') {
+  if (!/l16|pcm/i.test(mimeType)) return { data, mimeType };
+  const pcm = Buffer.from(data, 'base64');
+  const rate = Number(mimeType.match(/rate=(\d+)/)?.[1]) || 24000;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return { data: Buffer.concat([header, pcm]).toString('base64'), mimeType: 'audio/wav' };
+}
+
+async function callGemini(model, body) {
+  const response = await fetch(`${GEMINI_URL}/${model}:generateContent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20000)
+  });
+  const json = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(json.error?.message || `Gemini returned ${response.status}`);
+  return json.candidates?.[0]?.content?.parts || [];
+}
+
+/**
+ * POST /api/voice
+ *
+ * Request body: { text, kind: "scene" | "mood" | "read", lang: "en" | "hi" | "as", facts: string[] }
+ * Response: { line, audio (base64), mimeType }
+ * Readings are spoken verbatim; other lines are rewritten as commentary first.
+ */
+app.post('/api/voice', async (req, res) => {
+  if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'GEMINI_API_KEY not set' });
+  const { text, kind, lang, facts } = req.body || {};
+  if (typeof text !== 'string' || !text.trim() || text.length > 600 || !VOICE_LANGUAGES[lang]) {
+    return res.status(400).json({ error: 'Need text (up to 600 characters) and lang en, hi, or as' });
+  }
+  if (!voiceAllowed()) return res.status(429).json({ error: 'Voice limit reached, try again in a minute' });
+  const detections = Array.isArray(facts) ? facts.filter((fact) => typeof fact === 'string').slice(0, 40).map((fact) => fact.slice(0, 120)) : [];
+
+  try {
+    let line = text.trim();
+    if (kind !== 'read') {
+      const parts = await callGemini(GEMINI_TEXT_MODEL, {
+        systemInstruction: { parts: [{ text: commentaryPrompt(lang) }] },
+        contents: [{ role: 'user', parts: [{ text: JSON.stringify({ draft: line, detections }) }] }],
+        generationConfig: { thinkingConfig: { thinkingLevel: 'low' } }
+      });
+      line = parts.map((part) => part.text || '').join('').trim() || line;
+    }
+    const parts = await callGemini(GEMINI_TTS_MODEL, {
+      contents: [{
+        role: 'user',
+        parts: [{ text: line, speech_metadata: { style: 'warm, natural, conversational live street commentary' } }]
+      }],
+      generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: GEMINI_VOICE } } }
+    });
+    const audio = parts.find((part) => part.inlineData)?.inlineData;
+    if (!audio?.data) throw new Error('Gemini returned no audio');
+    const playable = playableAudio(audio.data, audio.mimeType);
+    res.json({ line, audio: playable.data, mimeType: playable.mimeType });
+  } catch (error) {
+    console.error('[Server] Gemini voice failed:', error.message);
+    res.status(502).json({ error: error.message });
+  }
+});
+
 /**
  * Health check endpoint
  */
@@ -125,6 +227,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     apiKeyConfigured: hasApiKey,
+    geminiConfigured: !!process.env.GEMINI_API_KEY,
     message: hasApiKey
       ? 'Server is ready'
       : 'Warning: ROBOFLOW_API_KEY not configured'
