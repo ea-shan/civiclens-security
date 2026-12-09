@@ -6,6 +6,7 @@
  */
 
 import { connectors, webrtc, streams } from '@roboflow/inference-sdk';
+import { decodeInferenceMessage, describeInference, inferencePayload, nextLines, speechLine } from './briefing.js';
 
 // Get DOM elements
 const startBtn = document.getElementById("startBtn");
@@ -84,7 +85,7 @@ function getConfig() {
       workflowSpec: WORKFLOW_SPEC,
       imageInputName: "image",
       streamOutputNames: [streamOutput],
-      dataOutputNames: ["count"],
+      dataOutputNames: ["predictions", "count", "text"],
       ...serverConfig
     };
   } else {
@@ -372,6 +373,11 @@ const WORKFLOW_SPEC = {
       "operations": [
         { "type": "SequenceLength" }
       ]
+    },
+    {
+      "type": "roboflow_core/ocr_model@v1",
+      "name": "ocr",
+      "images": "$inputs.image"
     }
   ],
   "outputs": [
@@ -389,9 +395,21 @@ const WORKFLOW_SPEC = {
     },
     {
       "type": "JsonField",
+      "name": "predictions",
+      "coordinates_system": "own",
+      "selector": "$steps.model.predictions"
+    },
+    {
+      "type": "JsonField",
       "name": "count",
       "coordinates_system": "own",
       "selector": "$steps.property_definition.output"
+    },
+    {
+      "type": "JsonField",
+      "name": "text",
+      "coordinates_system": "own",
+      "selector": "$steps.ocr.result"
     }
   ]
 };
@@ -401,6 +419,11 @@ const WORKFLOW_SPEC = {
  */
 function setStatus(text) {
   statusEl.textContent = text;
+  const liveDot = document.getElementById("liveDot");
+  if (liveDot) {
+    liveDot.textContent = text;
+    liveDot.classList.toggle("on", text.startsWith("Connected"));
+  }
   console.log("[UI Status]", text);
 }
 
@@ -474,18 +497,13 @@ async function start() {
 
   startBtn.disabled = true;
   setStatus("Connecting...");
+  unlockSpeech();
 
   try {
-    const connection = await connectWebcamToRoboflowWebRTC({
-      onData: (data) => {
-        console.log("[Data]", data);
-        dataMessageCount++;
-        dataCountEl.textContent = dataMessageCount;
-        dataPreviewEl.textContent = JSON.stringify(data, null, 2);
-      }
-    });
+    const connection = await connectWebcamToRoboflowWebRTC();
 
     activeConnection = connection;
+    listenForInference(connection);
     const remoteStream = await connection.remoteStream();
     videoEl.srcObject = remoteStream;
     videoEl.controls = false;
@@ -540,8 +558,283 @@ async function stop() {
     dataMessageCount = 0;
     dataCountEl.textContent = "0";
     dataPreviewEl.textContent = "";
+    latestBrief = null;
+    transcript.length = 0;
+    frameChunks.clear();
+    placeAnnounced = false;
+    speechMemory = blankSpeech();
+    shownLine = "";
+    stopVoice();
+    paintBriefing();
   }
 }
+
+const DISPLAYS = {
+  dhansiri: "Dhansiri ghat",
+  "mission-road": "Mission Road",
+  "circle-office": "Circle Office",
+  "debraj-roy": "Debraj Roy College",
+  dergaon: "Dergaon bazaar",
+  bokakhat: "Bokakhat chariali"
+};
+
+const enlargeDialog = document.getElementById("enlargeDialog");
+const enlargeTitle = document.getElementById("enlargeTitle");
+const enlargeStage = document.getElementById("enlargeStage");
+const enlargeNote = document.getElementById("enlargeNote");
+const liveStage = document.getElementById("liveStage");
+const enlargedHint = document.getElementById("enlargedHint");
+const briefingNow = document.getElementById("briefingNow");
+const briefingTime = document.getElementById("briefingTime");
+const briefingFacts = document.getElementById("briefingFacts");
+const briefingLog = document.getElementById("briefingLog");
+const voiceToggle = document.getElementById("voiceToggle");
+const LIVE_DISPLAY = "dhansiri";
+const canSpeak = "speechSynthesis" in window;
+const BREATH_MS = 1100;
+
+let currentDisplay = null;
+let voiceOn = true;
+let latestBrief = null;
+let placeAnnounced = false;
+let lastSpokenAt = 0;
+let speakTimer = 0;
+let voiceBusy = false;
+let shownLine = "";
+let speechMemory = blankSpeech();
+const speechQueue = [];
+
+function blankSpeech() {
+  return { scene: "", reading: "", pendingScene: "", pendingReading: "" };
+}
+const transcript = [];
+const frameChunks = new Map();
+
+function unlockSpeech() {
+  if (!canSpeak || !voiceOn) return;
+  const primer = new SpeechSynthesisUtterance(" ");
+  primer.volume = 0;
+  speechSynthesis.resume();
+  speechSynthesis.speak(primer);
+}
+
+function listenForInference(connection) {
+  const channel = connection?.dataChannel;
+  if (!channel) return;
+  channel.binaryType = "arraybuffer";
+  channel.addEventListener("message", (event) => {
+    const decode = (buffer) => decodeInferenceMessage(buffer, frameChunks)
+      .then((message) => {
+        if (message) receiveInference(message);
+      })
+      .catch((error) => console.error("[CivicLens] inference frame", error));
+    if (event.data instanceof ArrayBuffer) decode(event.data);
+    else if (event.data instanceof Blob) event.data.arrayBuffer().then(decode);
+  });
+}
+
+function receiveInference(message) {
+  const errors = Array.isArray(message?.errors) ? message.errors.filter(Boolean) : [];
+  const data = inferencePayload(message);
+  dataMessageCount++;
+  dataCountEl.textContent = String(dataMessageCount);
+  dataPreviewEl.textContent = JSON.stringify(data, null, 2);
+  const described = describeInference(data, DISPLAYS[LIVE_DISPLAY]);
+  const brief = described.headline === "No inference yet." && errors.length
+    ? { headline: errors[0], spoken: `${DISPLAYS[LIVE_DISPLAY]}. ${errors[0]}`, facts: errors }
+    : described;
+  latestBrief = { ...brief, at: new Date() };
+  if (currentDisplay === LIVE_DISPLAY && brief.headline !== "No inference yet.") absorb(brief);
+  else paintBriefing();
+}
+
+function paintBriefing() {
+  if (!briefingNow) return;
+  if (currentDisplay !== LIVE_DISPLAY) {
+    briefingNow.textContent = `No camera here. Only ${DISPLAYS[LIVE_DISPLAY]} produces inference.`;
+    briefingTime.textContent = "";
+    briefingFacts.replaceChildren();
+    briefingLog.replaceChildren();
+    if (voiceToggle) voiceToggle.disabled = true;
+    return;
+  }
+  if (voiceToggle) voiceToggle.disabled = !canSpeak;
+  if (!latestBrief) {
+    briefingNow.textContent = activeConnection
+      ? "Waiting for the first inference."
+      : "Start the camera. Inference shows up here.";
+    briefingTime.textContent = "";
+    briefingFacts.replaceChildren();
+  } else {
+    const line = shownLine || latestBrief.scene || latestBrief.headline;
+    if (briefingNow.textContent !== line) briefingNow.textContent = line;
+    briefingTime.textContent = latestBrief.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    briefingFacts.replaceChildren(...latestBrief.facts.map((text) => {
+      const item = document.createElement("li");
+      item.textContent = text;
+      return item;
+    }));
+  }
+  briefingLog.replaceChildren(...transcript.map((entry) => {
+    const item = document.createElement("li");
+    const time = document.createElement("time");
+    time.dateTime = entry.at.toISOString();
+    time.textContent = entry.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    item.append(time, document.createTextNode(entry.line));
+    return item;
+  }));
+}
+
+function stopVoice() {
+  clearTimeout(speakTimer);
+  speakTimer = 0;
+  speechQueue.length = 0;
+  voiceBusy = false;
+  if (canSpeak) speechSynthesis.cancel();
+  document.querySelector(".briefing")?.removeAttribute("data-speaking");
+}
+
+function absorb(brief) {
+  const plan = nextLines(speechMemory, brief);
+  speechMemory = plan.memory;
+  for (const line of plan.lines) {
+    if (transcript[0]?.line === line.text) continue;
+    transcript.unshift({ line: line.text, at: latestBrief?.at || new Date() });
+    if (transcript.length > 12) transcript.length = 12;
+  }
+  if (plan.lines.length) enqueue(plan.lines);
+  paintBriefing();
+}
+
+function enqueue(lines) {
+  if (!canSpeak || !voiceOn || currentDisplay !== LIVE_DISPLAY) return;
+  const reads = lines.filter((line) => line.kind === "read");
+  const scenes = lines.filter((line) => line.kind === "scene");
+  if (reads.length) {
+    for (let index = speechQueue.length - 1; index >= 0; index -= 1) {
+      if (speechQueue[index].kind === "read") speechQueue.splice(index, 1);
+    }
+  }
+  if (scenes.length && !speechQueue.some((line) => line.kind === "scene")) speechQueue.push(...scenes);
+  speechQueue.push(...reads);
+  pumpSpeech();
+}
+
+function pumpSpeech() {
+  if (voiceBusy || speakTimer || !speechQueue.length) return;
+  if (!canSpeak || !voiceOn || currentDisplay !== LIVE_DISPLAY) {
+    speechQueue.length = 0;
+    return;
+  }
+  const wait = lastSpokenAt ? Math.max(0, BREATH_MS - (Date.now() - lastSpokenAt)) : 0;
+  speakTimer = setTimeout(() => {
+    speakTimer = 0;
+    const item = speechQueue.shift();
+    if (item) speakItem(item);
+  }, wait);
+}
+
+function speakItem(item) {
+  voiceBusy = true;
+  const utter = new SpeechSynthesisUtterance(speechLine(placeAnnounced, DISPLAYS[LIVE_DISPLAY], item.text));
+  placeAnnounced = true;
+  const voice = girlVoice();
+  utter.lang = voice?.lang || "en-US";
+  utter.voice = voice || undefined;
+  utter.rate = item.kind === "read" ? 0.86 : 0.94;
+  utter.pitch = voice ? 1 : 1.12;
+  const panel = document.querySelector(".briefing");
+  const finished = () => {
+    voiceBusy = false;
+    lastSpokenAt = Date.now();
+    panel?.removeAttribute("data-speaking");
+    pumpSpeech();
+  };
+  utter.onstart = () => {
+    shownLine = item.text;
+    panel?.setAttribute("data-speaking", "true");
+    if (briefingNow && currentDisplay === LIVE_DISPLAY) briefingNow.textContent = item.text;
+  };
+  utter.onend = finished;
+  utter.onerror = finished;
+  speechSynthesis.speak(utter);
+}
+
+function openDisplay(displayId) {
+  const name = DISPLAYS[displayId];
+  if (!name || !enlargeDialog) return;
+  currentDisplay = displayId;
+  enlargeTitle.textContent = name;
+  if (displayId !== LIVE_DISPLAY) {
+    placeAnnounced = false;
+    stopVoice();
+  }
+  paintBriefing();
+  if (displayId === LIVE_DISPLAY) {
+    enlargeStage.replaceChildren(videoEl);
+    enlargedHint.hidden = false;
+    enlargeNote.textContent = "Live webcam. Close to put it back on the wall. The other displays have no camera.";
+    if (latestBrief) absorb(latestBrief);
+  } else {
+    const empty = document.createElement("p");
+    empty.className = "stage-empty";
+    empty.textContent = "No live source";
+    enlargeStage.replaceChildren(empty);
+    enlargeNote.textContent = `This display has no live source. Only ${DISPLAYS[LIVE_DISPLAY]} uses the webcam.`;
+  }
+  if (!enlargeDialog.open) enlargeDialog.showModal();
+}
+
+function closeEnlarge() {
+  if (videoEl.parentElement !== liveStage) liveStage.insertBefore(videoEl, enlargedHint);
+  enlargedHint.hidden = true;
+  enlargeDialog.close();
+}
+
+document.querySelectorAll(".tile").forEach((tile) => {
+  tile.addEventListener("click", () => openDisplay(tile.dataset.display));
+  tile.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    openDisplay(tile.dataset.display);
+  });
+});
+
+document.getElementById("enlargeClose").addEventListener("click", closeEnlarge);
+enlargeDialog.addEventListener("close", () => {
+  if (videoEl.parentElement !== liveStage) liveStage.insertBefore(videoEl, enlargedHint);
+  enlargedHint.hidden = true;
+  currentDisplay = null;
+  placeAnnounced = false;
+  speechMemory = blankSpeech();
+  shownLine = "";
+  stopVoice();
+});
+
+if (voiceToggle) {
+  if (!canSpeak) voiceToggle.hidden = true;
+  voiceToggle.addEventListener("click", () => {
+    voiceOn = !voiceOn;
+    voiceToggle.setAttribute("aria-pressed", String(voiceOn));
+    voiceToggle.textContent = voiceOn ? "Voice on" : "Voice off";
+    if (!voiceOn) stopVoice();
+    else pumpSpeech();
+  });
+}
+function girlVoice() {
+  const english = speechSynthesis.getVoices().filter((item) => item.lang.toLowerCase().startsWith("en"));
+  return english.find((item) => /samantha/i.test(item.name))
+    || english.find((item) => /victoria|karen|moira|serena|fiona|tessa|kathy|allison|ava|susan|female/i.test(item.name))
+    || null;
+}
+
+if (canSpeak) {
+  speechSynthesis.addEventListener("voiceschanged", () => speechSynthesis.getVoices());
+  speechSynthesis.getVoices();
+}
+enlargeDialog.addEventListener("click", (event) => {
+  if (event.target === enlargeDialog) closeEnlarge();
+});
 
 // Attach event listeners
 startBtn.addEventListener("click", start);

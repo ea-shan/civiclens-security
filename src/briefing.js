@@ -1,0 +1,384 @@
+const NAMES = {
+  double_ride: "double riding",
+  without_helmet: "rider without a helmet",
+  count: "objects",
+  output: "objects"
+};
+
+const SKIP_NUMBER = new Set([
+  "x", "y", "width", "height", "confidence", "class_confidence",
+  "class_id", "detection_id", "tracker_id", "parent_id"
+]);
+
+function label(key) {
+  return NAMES[key] || String(key).replace(/_/g, " ");
+}
+
+function spokenName(name) {
+  const text = String(name).replace(/[_-]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+  if (text.includes("rickshaw")) return "rickshaw";
+  if (text === "tv") return "TV";
+  return text;
+}
+
+function plural(name) {
+  if (name === "person") return "people";
+  if (name.endsWith("s")) return name;
+  return `${name}s`;
+}
+
+function countPhrase(count, name) {
+  return count === 1 ? `a ${name}` : `${count} ${plural(name)}`;
+}
+
+function joinAnd(items) {
+  if (items.length <= 1) return items[0] || "";
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+function sentence(text) {
+  return text.endsWith(".") ? text : `${text}.`;
+}
+
+function readText(chunks) {
+  const text = chunks.join(" ").replace(/\s+/g, " ").trim();
+  const words = text.match(/[A-Za-z]{3,}/g) || [];
+  const letters = text.replace(/[^A-Za-z]/g, "");
+  if (words.length < 2 && letters.length < 8) return "";
+  return text;
+}
+
+function walk(value, key, found, depth) {
+  if (value == null || depth > 6) return;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (!SKIP_NUMBER.has(key)) found.numbers.push([key || "count", value]);
+    return;
+  }
+  if (typeof value === "boolean") {
+    if (key) found.flags.push([key, value]);
+    return;
+  }
+  if (typeof value === "string") {
+    if (key === "text") found.texts.push(value);
+    return;
+  }
+  if (typeof value !== "object") return;
+  if (value.type === "base64") return;
+  if (Array.isArray(value)) {
+    if (key === "text" && value.every((item) => typeof item === "string")) {
+      found.texts.push(...value);
+      return;
+    }
+    const classes = value.map((item) => item && (item.class || item.class_name || item.label));
+    if (value.length && classes.every((name) => typeof name === "string")) {
+      found.detections.push(...classes);
+      return;
+    }
+    for (const item of value) walk(item, key, found, depth + 1);
+    return;
+  }
+  for (const [childKey, child] of Object.entries(value)) {
+    if (childKey === "image" || childKey === "annotated" || childKey === "visualization") continue;
+    walk(child, childKey, found, depth + 1);
+  }
+}
+
+export function inferencePayload(message) {
+  if (!message || typeof message !== "object" || Array.isArray(message)) return message;
+  if ("serialized_output_data" in message || Array.isArray(message.errors)) {
+    return message.serialized_output_data ?? {};
+  }
+  return message;
+}
+
+function gzipOffset(bytes) {
+  const limit = Math.min(bytes.length - 1, 32);
+  for (let index = 0; index < limit; index += 1) {
+    if (bytes[index] === 0x1f && bytes[index + 1] === 0x8b) return index;
+  }
+  return -1;
+}
+
+async function inflate(bytes) {
+  const start = gzipOffset(bytes);
+  if (start < 0) return bytes;
+  const stream = new Blob([bytes.subarray(start)]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+export async function decodeInferenceMessage(buffer, pending = new Map()) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 12) return null;
+  const view = new DataView(buffer);
+  const frameId = view.getUint32(0, true);
+  const index = view.getUint32(4, true);
+  const total = view.getUint32(8, true) || 1;
+  let bytes = new Uint8Array(buffer, 12);
+  if (total > 1 && total < 64) {
+    let bucket = pending.get(frameId);
+    if (!bucket || bucket.total !== total) {
+      bucket = { total, parts: new Map() };
+      pending.set(frameId, bucket);
+    }
+    bucket.parts.set(index, bytes);
+    if (bucket.parts.size < total) return null;
+    const size = [...bucket.parts.values()].reduce((sum, part) => sum + part.length, 0);
+    const joined = new Uint8Array(size);
+    let offset = 0;
+    for (let partIndex = 0; partIndex < total; partIndex += 1) {
+      const part = bucket.parts.get(partIndex);
+      if (!part) return null;
+      joined.set(part, offset);
+      offset += part.length;
+    }
+    pending.delete(frameId);
+    bytes = joined;
+  }
+  const text = new TextDecoder().decode(await inflate(bytes)).trim();
+  if (!text.startsWith("{") && !text.startsWith("[")) return null;
+  return JSON.parse(text);
+}
+
+export function describeInference(payload, place = "This camera") {
+  const found = { detections: [], numbers: [], flags: [], texts: [] };
+  walk(payload, "", found, 0);
+
+  const tallies = new Map();
+  for (const name of found.detections) {
+    const spoken = spokenName(name);
+    tallies.set(spoken, (tallies.get(spoken) || 0) + 1);
+  }
+  const classNames = new Set(tallies.keys());
+
+  const facts = [...tallies].map(([name, count]) => `${name}: ${count}`);
+  for (const [key, on] of found.flags) facts.push(`${label(key)}: ${on ? "yes" : "no"}`);
+
+  const seen = new Set();
+  const extra = [];
+  for (const [key, count] of found.numbers) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (classNames.has(key.toLowerCase())) continue;
+    if (tallies.size && (key === "count" || key === "output") && count === found.detections.length) continue;
+    facts.push(`${label(key)}: ${count}`);
+    if (count !== 0 && key !== "count" && key !== "output") extra.push(`${count} ${count === 1 ? label(key) : plural(label(key))}`);
+  }
+
+  const clauses = [];
+  const total = found.numbers.find(([key]) => key === "count" || key === "output");
+  if (tallies.size) {
+    clauses.push(joinAnd([...tallies].map(([name, count]) => countPhrase(count, name))));
+  } else if (total && total[1] !== 0) {
+    clauses.push(`${total[1]} ${total[1] === 1 ? "object" : "objects"} in frame`);
+  }
+  if (extra.length) clauses.push(joinAnd(extra));
+  const alerts = found.flags.filter(([, on]) => on).map(([key]) => label(key));
+  if (alerts.length) clauses.push(joinAnd(alerts));
+  const sceneBody = clauses.join(". ");
+  const scene = sceneBody ? sentence(tallies.size ? `I see ${sceneBody}` : sceneBody) : "";
+  const reading = readText(found.texts);
+  if (reading) {
+    clauses.push(`It reads: ${reading}`);
+    facts.push(`text: ${reading}`);
+  }
+
+  const heard = found.detections.length + found.numbers.length + found.flags.length + found.texts.length > 0;
+  const body = clauses.length ? clauses.join(". ") : (heard ? "Clear frame" : "No inference yet");
+  const headline = sentence(tallies.size ? `I see ${body}` : body);
+  return { headline, spoken: `${place}. ${headline}`, facts, scene, reading };
+}
+
+function wordOverlap(known, incoming) {
+  const left = new Set(known.toLowerCase().match(/[a-z]{3,}/g) || []);
+  const right = incoming.toLowerCase().match(/[a-z]{3,}/g) || [];
+  if (!left.size || !right.length) return 0;
+  return right.filter((word) => left.has(word)).length / right.length;
+}
+
+function readingBeats(text) {
+  const sentences = text.split(/(?<=[.!?])\s+/).map((part) => part.trim()).filter(Boolean);
+  const beats = [];
+  for (const part of sentences.length ? sentences : [text]) {
+    const words = part.split(/\s+/);
+    // ponytail: 16-word breaths; a sentence splitter is enough until a page needs real prosody
+    if (words.length <= 16) beats.push(part);
+    else for (let index = 0; index < words.length; index += 16) beats.push(words.slice(index, index + 16).join(" "));
+  }
+  return beats;
+}
+
+function freshReading(said, next) {
+  if (!next || next === said) return null;
+  if (!said) return { text: next, lead: true };
+  if (said.toLowerCase().includes(next.toLowerCase())) return null;
+  const tail = next.slice(said.length).replace(/^[\s,.;:-]+/, "").trim();
+  const sameOpening = next.toLowerCase().startsWith(said.toLowerCase().slice(0, Math.min(32, said.length)));
+  if (sameOpening && tail.replace(/[^A-Za-z]/g, "").length >= 8) return { text: tail, lead: false };
+  if (wordOverlap(said, next) >= 0.6) return null;
+  return { text: next, lead: true };
+}
+
+export function nextLines(memory, brief) {
+  const state = {
+    scene: memory?.scene || "",
+    reading: memory?.reading || "",
+    pendingScene: memory?.pendingScene || "",
+    pendingReading: memory?.pendingReading || ""
+  };
+  const lines = [];
+  const scene = brief?.scene || "";
+  if (scene && scene !== state.scene) {
+    if (scene === state.pendingScene) {
+      lines.push({ kind: "scene", text: scene });
+      state.scene = scene;
+      state.pendingScene = "";
+    } else state.pendingScene = scene;
+  }
+
+  const reading = brief?.reading || "";
+  if (reading && reading !== state.reading) {
+    const pending = state.pendingReading;
+    const confirmed = reading === pending || (pending && wordOverlap(pending, reading) >= 0.55);
+    if (confirmed) {
+      const chosen = reading.length >= pending.length ? reading : pending;
+      const piece = freshReading(state.reading, chosen);
+      if (piece) {
+        const beats = readingBeats(piece.text);
+        if (piece.lead) beats[0] = `It reads: ${beats[0]}`;
+        for (const text of beats) lines.push({ kind: "read", text });
+        state.reading = chosen;
+      } else state.reading = state.reading.length >= chosen.length ? state.reading : chosen;
+      state.pendingReading = "";
+    } else state.pendingReading = reading;
+  }
+  return { lines, memory: state };
+}
+
+export function speechLine(announced, place, headline) {
+  return announced ? headline : `${place}. ${headline}`;
+}
+
+async function checkBriefing() {
+  const count = describeInference({ count: 3 }, "Dhansiri ghat");
+  if (count.spoken !== "Dhansiri ghat. 3 objects in frame.") throw new Error(count.spoken);
+
+  const clear = describeInference({ count: 0 }, "Dhansiri ghat");
+  if (!clear.spoken.endsWith("Clear frame.")) throw new Error(clear.spoken);
+
+  const cars = describeInference({
+    count: 3,
+    predictions: [{ class: "car" }, { class: "car" }, { class: "person" }]
+  }, "Dhansiri ghat");
+  if (cars.headline !== "I see 2 cars and a person.") throw new Error(cars.headline);
+  if (cars.facts.includes("objects: 3")) throw new Error(cars.facts.join("|"));
+
+  const alerts = describeInference({ alerts: { double_ride: true, garbage: 0 } }, "Dhansiri ghat");
+  if (!alerts.spoken.includes("double riding")) throw new Error(alerts.spoken);
+  if (alerts.spoken.includes("garbage")) throw new Error(alerts.spoken);
+  if (!alerts.facts.includes("garbage: 0")) throw new Error(alerts.facts.join("|"));
+
+  const mixed = describeInference({
+    predictions: [{ class: "car" }],
+    alerts: { flood: 1 }
+  }, "Dhansiri ghat");
+  if (mixed.headline !== "I see a car. 1 flood.") throw new Error(mixed.headline);
+
+  const room = describeInference({
+    count: 4,
+    predictions: {
+      image: { width: 640, height: 480 },
+      predictions: [
+        { class: "person", confidence: 0.9, x: 1, y: 2, width: 10, height: 20, class_id: 1 },
+        { class: "bed", confidence: 0.8, x: 1, y: 2, width: 10, height: 20 },
+        { class: "refrigerator", confidence: 0.7, x: 1, y: 2, width: 10, height: 20 },
+        { class: "car", confidence: 0.6, x: 1, y: 2, width: 10, height: 20 }
+      ]
+    }
+  }, "Dhansiri ghat");
+  if (room.headline !== "I see a person, a bed, a refrigerator and a car.") throw new Error(room.headline);
+  if (room.spoken.includes("640") || room.spoken.includes("0.9")) throw new Error(room.spoken);
+
+  const rickshaw = describeInference({ predictions: [{ class: "Auto Rickshaw" }, { class: "person" }] }, "Dhansiri ghat");
+  if (rickshaw.headline !== "I see a rickshaw and a person.") throw new Error(rickshaw.headline);
+
+  const image = describeInference({ count: 1, frame: { type: "base64", value: "xxxx" } }, "Dhansiri ghat");
+  if (!image.spoken.includes("1 object")) throw new Error(image.spoken);
+
+  const empty = describeInference({}, "Dhansiri ghat");
+  if (empty.headline !== "No inference yet.") throw new Error(empty.headline);
+
+  const wrapped = inferencePayload({
+    serialized_output_data: { count: 2 },
+    video_metadata: { frame_id: 480 },
+    errors: []
+  });
+  const wrappedLine = describeInference(wrapped, "Dhansiri ghat");
+  if (wrappedLine.spoken !== "Dhansiri ghat. 2 objects in frame.") throw new Error(wrappedLine.spoken);
+  if (wrappedLine.spoken.includes("480")) throw new Error(wrappedLine.spoken);
+
+  const gzip = Uint8Array.from("1f8b0800000000000013ab564ace2fcd2b51b232aa05006a31f6f10b000000".match(/../g), (byte) => parseInt(byte, 16));
+  const frame = new ArrayBuffer(12 + gzip.length);
+  new DataView(frame).setUint32(8, 1, true);
+  new Uint8Array(frame, 12).set(gzip);
+  const decoded = await decodeInferenceMessage(frame);
+  if (decoded.count !== 2) throw new Error(JSON.stringify(decoded));
+
+  const page = describeInference({
+    predictions: [{ class: "book" }],
+    text: "Civic Lens\nWard office"
+  }, "Dhansiri ghat");
+  if (page.headline !== "I see a book. It reads: Civic Lens Ward office.") throw new Error(page.headline);
+
+  const card = describeInference({ text: ["Hello", "from the card"] }, "Dhansiri ghat");
+  if (card.headline !== "It reads: Hello from the card.") throw new Error(card.headline);
+
+  const noise = describeInference({ text: "a1" }, "Dhansiri ghat");
+  if (noise.spoken.includes("reads")) throw new Error(noise.spoken);
+  const blip = describeInference({ text: "Raino" }, "Dhansiri ghat");
+  if (blip.spoken.includes("reads")) throw new Error(blip.spoken);
+
+  const first = speechLine(false, "Dhansiri ghat", "I see a person and a bed.");
+  const later = speechLine(true, "Dhansiri ghat", "I see a refrigerator.");
+  if (first !== "Dhansiri ghat. I see a person and a bed.") throw new Error(first);
+  if (later !== "I see a refrigerator.") throw new Error(later);
+
+  const roomBrief = describeInference({ predictions: [{ class: "person" }, { class: "bed" }] });
+  const passage = "Civic Lens Ward office is open today and the clerk is in.";
+  const pageBrief = describeInference({
+    predictions: [{ class: "person" }, { class: "bed" }],
+    text: passage
+  });
+  if (pageBrief.reading !== passage) throw new Error(pageBrief.reading);
+  const longPage = Array.from({ length: 20 }, (_, index) => `word${index}`).join(" ");
+  const longBrief = describeInference({ text: longPage });
+  if (longBrief.reading !== longPage) throw new Error(longBrief.reading);
+
+  let plan = nextLines({}, roomBrief);
+  if (plan.lines.length) throw new Error("scene spoken before it settled");
+  plan = nextLines(plan.memory, roomBrief);
+  if (plan.lines.map((line) => line.text).join("|") !== "I see a person and a bed.") throw new Error(plan.lines.map((line) => line.text).join("|"));
+  plan = nextLines(plan.memory, roomBrief);
+  if (plan.lines.length) throw new Error("scene repeated");
+  plan = nextLines(plan.memory, pageBrief);
+  if (plan.lines.length) throw new Error("page spoken before it settled");
+  plan = nextLines(plan.memory, pageBrief);
+  const spokenPage = plan.lines.map((line) => line.text).join(" ");
+  if (plan.lines.some((line) => line.kind === "scene")) throw new Error(spokenPage);
+  if (!spokenPage.startsWith("It reads:")) throw new Error(spokenPage);
+  if (!spokenPage.includes("clerk is in.")) throw new Error(spokenPage);
+  plan = nextLines(plan.memory, pageBrief);
+  if (plan.lines.length) throw new Error("page repeated");
+  plan = nextLines(plan.memory, longBrief);
+  plan = nextLines(plan.memory, longBrief);
+  const spokenLong = plan.lines.map((line) => line.text).join(" ");
+  if (!spokenLong.includes("word19")) throw new Error(spokenLong);
+  if (plan.lines.length < 2) throw new Error("long page had no pause");
+
+  console.log("briefing ok");
+}
+
+if (typeof process !== "undefined" && process.argv?.[1]?.endsWith("briefing.js")) {
+  checkBriefing().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}
