@@ -117,12 +117,22 @@ app.post('/api/init-webrtc', async (req, res) => {
 });
 
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
-const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-3.8-flash';
 const GEMINI_TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
 const GEMINI_VOICE = process.env.GEMINI_VOICE || 'Kore';
-const VOICE_LANGUAGES = { en: 'Indian English', hi: 'Hindi in Devanagari script', as: 'Assamese in Assamese script' };
+const VOICE_LANGUAGES = { en: true, hi: true, as: true };
+const VOICE_STYLE = {
+  en: 'Warm conversational Indian English, like a person standing next to the camera.',
+  hi: 'Warm conversational Hindi. Do not switch into English.',
+  as: 'Speak pure Assamese, অসমীয়া as spoken in Golaghat. Never Bengali words and never a Bengali accent. Say মই, not আমি.'
+};
+const FILLER = {
+  en: "Okay, I'm looking a little closer.",
+  hi: 'अच्छा, मैं थोड़ा और गौर से देख रही हूँ।',
+  as: 'ঠিক আছে, মই আৰু অলপ ভালকৈ চাই আছোঁ।'
+};
 const VOICE_LIMIT_PER_MINUTE = 30;
 const voiceCalls = [];
+const fillerAudio = new Map();
 
 // ponytail: one global window for the whole server. Per-visitor limits if the site gets real traffic.
 function voiceAllowed(now = Date.now()) {
@@ -132,15 +142,6 @@ function voiceAllowed(now = Date.now()) {
   return true;
 }
 
-function commentaryPrompt(lang) {
-  return [
-    `You are CivicLens, a warm woman giving live street commentary from a camera in Golaghat, Assam.`,
-    `Rewrite the draft as one or two short spoken sentences (at most 30 words) in ${VOICE_LANGUAGES[lang]}.`,
-    'Sound like a friendly human commentator, not a list. Safety alerts come first.',
-    'Use only what the draft and detections say. Never add objects, counts, names, places, or plate numbers.',
-    'Reply with the sentences only.'
-  ].join(' ');
-}
 
 // Browsers can't play raw PCM, so 16-bit mono PCM gets a WAV header.
 function playableAudio(data, mimeType = 'audio/wav') {
@@ -178,40 +179,35 @@ async function callGemini(model, body) {
 /**
  * POST /api/voice
  *
- * Request body: { text, kind: "scene" | "mood" | "read", lang: "en" | "hi" | "as", facts: string[] }
+ * Request body: { text, kind: "scene" | "mood" | "read" | "filler", lang: "en" | "hi" | "as" }
  * Response: { line, audio (base64), mimeType }
- * Readings are spoken verbatim; other lines are rewritten as commentary first.
+ * The line is spoken as written. A text rewrite was the delay, and it turned Assamese into Bengali.
  */
 app.post('/api/voice', async (req, res) => {
   if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'GEMINI_API_KEY not set' });
-  const { text, kind, lang, facts } = req.body || {};
+  const { kind, lang } = req.body || {};
+  const text = kind === 'filler' ? FILLER[lang] : req.body?.text;
   if (typeof text !== 'string' || !text.trim() || text.length > 600 || !VOICE_LANGUAGES[lang]) {
     return res.status(400).json({ error: 'Need text (up to 600 characters) and lang en, hi, or as' });
   }
+  const line = text.trim();
+  if (kind === 'filler' && fillerAudio.has(lang)) return res.json(fillerAudio.get(lang));
   if (!voiceAllowed()) return res.status(429).json({ error: 'Voice limit reached, try again in a minute' });
-  const detections = Array.isArray(facts) ? facts.filter((fact) => typeof fact === 'string').slice(0, 40).map((fact) => fact.slice(0, 120)) : [];
 
   try {
-    let line = text.trim();
-    if (kind !== 'read') {
-      const parts = await callGemini(GEMINI_TEXT_MODEL, {
-        systemInstruction: { parts: [{ text: commentaryPrompt(lang) }] },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify({ draft: line, detections }) }] }],
-        generationConfig: { thinkingConfig: { thinkingLevel: 'low' } }
-      });
-      line = parts.map((part) => part.text || '').join('').trim() || line;
-    }
     const parts = await callGemini(GEMINI_TTS_MODEL, {
       contents: [{
         role: 'user',
-        parts: [{ text: line, speech_metadata: { style: 'warm, natural, conversational live street commentary' } }]
+        parts: [{ text: line, speech_metadata: { style: VOICE_STYLE[lang] } }]
       }],
       generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: GEMINI_VOICE } } }
     });
     const audio = parts.find((part) => part.inlineData)?.inlineData;
     if (!audio?.data) throw new Error('Gemini returned no audio');
     const playable = playableAudio(audio.data, audio.mimeType);
-    res.json({ line, audio: playable.data, mimeType: playable.mimeType });
+    const payload = { line, audio: playable.data, mimeType: playable.mimeType };
+    if (kind === 'filler') fillerAudio.set(lang, payload);
+    res.json(payload);
   } catch (error) {
     console.error('[Server] Gemini voice failed:', error.message);
     res.status(502).json({ error: error.message });

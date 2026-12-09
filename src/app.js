@@ -85,8 +85,10 @@ function getConfig() {
       mode: "example",
       workflowSpec: WORKFLOW_SPEC,
       imageInputName: "image",
-      streamOutputNames: [streamOutput],
-      dataOutputNames: ["predictions", "count", "text", "emotions", "helmets", "totos", "autos", "riders"],
+      streamOutputNames: [sceneMode === "traffic" ? streamOutput : "everyday"],
+      dataOutputNames: sceneMode === "traffic"
+        ? ["predictions", "count", "text", "emotions", "helmets", "totos", "autos", "riders"]
+        : ["predictions", "count", "text", "emotions"],
       ...serverConfig
     };
   } else {
@@ -436,6 +438,12 @@ const WORKFLOW_SPEC = {
     },
     {
       "type": "JsonField",
+      "name": "everyday",
+      "coordinates_system": "own",
+      "selector": "$steps.emotion_labels.image"
+    },
+    {
+      "type": "JsonField",
       "name": "labels",
       "coordinates_system": "own",
       "selector": "$steps.rider_labels.image"
@@ -676,11 +684,17 @@ const transcript = [];
 const frameChunks = new Map();
 const VOICE_LANGS = { en: "en-IN", hi: "hi-IN", as: "as-IN" };
 let lang = localStorage.getItem("civiclens.lang") || "en";
+let sceneMode = localStorage.getItem("civiclens.scene") === "traffic" ? "traffic" : "normal";
 let wrongMarks = new Set();
 let session = null;
 let position = null;
 let geminiReady = false;
 let speechToken = 0;
+let settleTimer = 0;
+let fillerToken = 0;
+let voiceAbort = null;
+let speakerRole = "";
+const fillerClips = new Map();
 // iOS only lets an audio element play later if a tap started it first, so one element is reused.
 const speaker = new Audio();
 const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
@@ -853,7 +867,7 @@ function receiveInference(message) {
 }
 
 function receiveFrame(data, errors) {
-  const described = describeInference(data, DISPLAYS[LIVE_DISPLAY], { lang, ignored: wrongMarks });
+  const described = describeInference(data, DISPLAYS[LIVE_DISPLAY], { lang, ignored: wrongMarks, mode: sceneMode });
   const brief = described.headline === "No inference yet." && errors.length
     ? { headline: errors[0], spoken: `${DISPLAYS[LIVE_DISPLAY]}. ${errors[0]}`, facts: errors, cards: [] }
     : described;
@@ -880,7 +894,7 @@ function paintBriefing() {
     briefingTime.textContent = "";
     briefingCards.replaceChildren();
   } else {
-    const line = shownLine || latestBrief.scene || latestBrief.headline;
+    const line = [latestBrief.scene, latestBrief.mood].filter(Boolean).join(" ") || latestBrief.headline;
     if (briefingNow.textContent !== line) briefingNow.textContent = line;
     briefingTime.textContent = latestBrief.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     paintCards(latestBrief.cards || []);
@@ -895,44 +909,111 @@ function paintBriefing() {
   }));
 }
 
+function silenceSpeaker() {
+  speaker.onplay = speaker.onended = speaker.onerror = null;
+  speaker.pause();
+  speakerRole = "";
+}
+
 function stopVoice() {
   clearTimeout(speakTimer);
   speakTimer = 0;
+  clearTimeout(settleTimer);
+  settleTimer = 0;
+  fillerToken += 1;
   speechQueue.length = 0;
   voiceBusy = false;
   speechToken += 1;
-  speaker.pause();
+  voiceAbort?.abort();
+  silenceSpeaker();
   if (canSpeak) speechSynthesis.cancel();
   document.querySelector(".briefing")?.removeAttribute("data-speaking");
+}
+
+function speechText() {
+  return [latestBrief?.scene, latestBrief?.mood].filter(Boolean).join(" ");
 }
 
 function absorb(brief) {
   const plan = nextLines(speechMemory, brief);
   speechMemory = plan.memory;
-  for (const line of plan.lines) {
+  const reads = plan.lines.filter((line) => line.kind === "read");
+  for (const line of reads) {
     if (transcript[0]?.line === line.text) continue;
     transcript.unshift({ line: line.text, at: latestBrief?.at || new Date() });
     if (transcript.length > 12) transcript.length = 12;
     logToSession("transcript", { kind: line.kind, line: line.text, alerts: brief.alerts || [], seen: brief.facts });
   }
-  if (plan.lines.length) enqueue(plan.lines);
+  if (plan.lines.some((line) => line.kind === "scene" || line.kind === "mood")) noteSpeechChange();
+  if (reads.length) enqueue(reads);
   paintBriefing();
 }
 
 function enqueue(lines) {
   if (!canSpeak || !voiceOn || currentDisplay !== LIVE_DISPLAY) return;
-  const reads = lines.filter((line) => line.kind === "read");
-  const scenes = lines.filter((line) => line.kind === "scene");
-  const moods = lines.filter((line) => line.kind === "mood");
-  if (reads.length) {
-    for (let index = speechQueue.length - 1; index >= 0; index -= 1) {
-      if (speechQueue[index].kind === "read") speechQueue.splice(index, 1);
-    }
-  }
-  if (scenes.length && !speechQueue.some((line) => line.kind === "scene")) speechQueue.push(...scenes);
-  if (moods.length && !speechQueue.some((line) => line.kind === "mood")) speechQueue.push(...moods);
-  speechQueue.push(...reads);
+  speechQueue.push(...lines);
   pumpSpeech();
+}
+
+function noteSpeechChange() {
+  if (!voiceOn || currentDisplay !== LIVE_DISPLAY || settleTimer || voiceBusy) return;
+  if (!speechText() || speechText() === transcript[0]?.line) return;
+  settleTimer = setTimeout(flushSpeech, 350);
+  if (geminiReady) playFiller();
+}
+
+function flushSpeech() {
+  settleTimer = 0;
+  fillerToken += 1;
+  const text = speechText();
+  if (!text || text === transcript[0]?.line || !voiceOn || currentDisplay !== LIVE_DISPLAY) return;
+  commitLine(text);
+}
+
+function commitLine(text) {
+  if (speakerRole === "line") silenceSpeaker();
+  speechToken += 1;
+  voiceAbort?.abort();
+  voiceBusy = false;
+  transcript.unshift({ line: text, at: latestBrief?.at || new Date() });
+  if (transcript.length > 12) transcript.length = 12;
+  logToSession("transcript", { kind: "scene", line: text, alerts: latestBrief?.alerts || [], seen: latestBrief?.facts });
+  paintBriefing();
+  speakItem({ kind: "scene", text });
+}
+
+function fillerClip(code) {
+  const hit = fillerClips.get(code);
+  if (hit) return hit;
+  const pending = fetch("/api/voice", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "filler", lang: code })
+  }).then(async (response) => {
+    const reply = await response.json();
+    if (!response.ok) throw new Error(reply.error || `voice ${response.status}`);
+    return reply;
+  }).catch((error) => {
+    fillerClips.delete(code);
+    throw error;
+  });
+  fillerClips.set(code, pending);
+  return pending;
+}
+
+async function playFiller() {
+  const token = ++fillerToken;
+  const code = lang;
+  try {
+    const clip = await fillerClip(code);
+    if (token !== fillerToken || speakerRole === "line") return;
+    speaker.onplay = speaker.onended = speaker.onerror = null;
+    speaker.src = `data:${clip.mimeType};base64,${clip.audio}`;
+    speakerRole = "filler";
+    await speaker.play();
+  } catch (error) {
+    if (token === fillerToken) console.warn("[CivicLens] filler", error.message);
+  }
 }
 
 function pumpSpeech() {
@@ -967,9 +1048,11 @@ function speakItem(item) {
       lastSpokenAt = Date.now();
       panel?.removeAttribute("data-speaking");
       pumpSpeech();
+      noteSpeechChange();
     }
   };
   if (geminiReady) geminiSpeak(item, text, token, voice);
+  else if (lang === "as" && !pickVoice("as")?.lang?.toLowerCase().startsWith("as")) voice.finished();
   else browserSpeak(item, text, voice);
 }
 
@@ -987,24 +1070,36 @@ function browserSpeak(item, text, { started, finished }) {
 }
 
 async function geminiSpeak(item, text, token, voice) {
+  voiceAbort?.abort();
+  const controller = new AbortController();
+  voiceAbort = controller;
   try {
     const response = await fetch("/api/voice", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text, kind: item.kind, lang, facts: latestBrief?.facts || [] })
+      body: JSON.stringify({ text, kind: item.kind, lang }),
+      signal: controller.signal
     });
     const reply = await response.json();
     if (!response.ok) throw new Error(reply.error || `voice ${response.status}`);
     if (token !== speechToken) return;
-    speaker.src = `data:${reply.mimeType};base64,${reply.audio}`;
-    speaker.onplay = () => voice.started(reply.line);
+    speaker.onplay = () => {
+      speakerRole = "line";
+      voice.started(reply.line);
+    };
     speaker.onended = voice.finished;
     speaker.onerror = voice.finished;
+    speaker.src = `data:${reply.mimeType};base64,${reply.audio}`;
     noteSaid(item.text, reply.line);
+    speakerRole = "line";
     await speaker.play();
   } catch (error) {
-    if (token !== speechToken) return;
+    if (error.name === "AbortError" || token !== speechToken) return;
     console.warn("[CivicLens] Gemini voice failed, using the browser voice:", error.message);
+    if (lang === "as" && !pickVoice("as")?.lang?.toLowerCase().startsWith("as")) {
+      voice.finished();
+      return;
+    }
     browserSpeak(item, text, voice);
   }
 }
@@ -1035,6 +1130,7 @@ function openDisplay(displayId) {
     enlargeStage.replaceChildren(videoEl);
     enlargedHint.hidden = false;
     enlargeNote.textContent = "Live webcam. Close to put it back on the wall. The other displays have no camera.";
+    speechMemory = blankSpeech();
     if (latestBrief) absorb(latestBrief);
   } else {
     const empty = document.createElement("p");
@@ -1103,15 +1199,16 @@ function pickVoice(code) {
       || english.find((item) => FEMALE.test(item.name))
       || bestOf(english);
   }
-  // ponytail: few devices ship an Assamese voice; Bengali shares the script and reads it close, not exact.
-  if (code === "as") return bestOf(tagged("as")) || bestOf(tagged("bn"));
+  if (code === "as") return bestOf(tagged("as"));
   return bestOf(tagged(code));
 }
 
 function describeVoice() {
   if (!voiceNote) return;
   if (geminiReady) {
-    voiceNote.textContent = "Voice: Gemini. It words the commentary from the detections; the browser voice takes over if a request fails.";
+    voiceNote.textContent = lang === "as"
+      ? "Voice: Gemini, in Assamese. The words are not rewritten, so Bengali does not slip in."
+      : "Voice: Gemini. It speaks the commentary as written. The browser voice takes over if a request fails.";
     return;
   }
   if (!canSpeak) {
@@ -1131,6 +1228,33 @@ if (canSpeak) {
 
 voiceLang.value = lang in VOICE_LANGS ? lang : "en";
 lang = voiceLang.value;
+const sceneSelect = document.getElementById("sceneMode");
+function describeScene() {
+  const note = document.getElementById("sceneNote");
+  if (!note) return;
+  note.textContent = sceneMode === "traffic"
+    ? "Traffic: helmets, vehicles, plates, and rickshaws. Use this when the camera faces a road."
+    : "Everyday: people, animals, and objects. A close face's mood is spoken. Helmets, cars, and plates stay off.";
+}
+if (sceneSelect) {
+  sceneSelect.value = sceneMode;
+  sceneSelect.addEventListener("change", () => {
+    sceneMode = sceneSelect.value === "traffic" ? "traffic" : "normal";
+    localStorage.setItem("civiclens.scene", sceneMode);
+    stopVoice();
+    speechMemory = blankSpeech();
+    shownLine = "";
+    activeConnection?.reconfigureOutputs?.({
+      streamOutput: [sceneMode === "traffic" ? (exampleInputs.streamOutput?.value || "labels") : "everyday"],
+      dataOutput: sceneMode === "traffic"
+        ? ["predictions", "count", "text", "emotions", "helmets", "totos", "autos", "riders"]
+        : ["predictions", "count", "text", "emotions"]
+    });
+    describeScene();
+    if (latestBrief?.payload) receiveFrame(latestBrief.payload, latestBrief.errors || []);
+  });
+}
+describeScene();
 voiceLang.addEventListener("change", () => {
   lang = voiceLang.value;
   localStorage.setItem("civiclens.lang", lang);

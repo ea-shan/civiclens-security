@@ -537,6 +537,7 @@
         .lang-row select {
             flex: 1;
             min-height: 44px;
+            cursor: pointer;
             padding: 0 10px;
             border: 1px solid var(--border);
             border-radius: 8px;
@@ -761,7 +762,7 @@
 
                 <section class="workflow-card" aria-labelledby="workflowHeading">
                     <h2 id="workflowHeading">CivicLens street alerts</h2>
-                    <p id="workflowStatus">Start Camera runs these models on every frame. The first frames take a few seconds while the models load. Flood, accident, and garbage stay in the <a href="https://app.roboflow.com/FVz2GmFNsBQV6IvfysoisfumSj43/solutions/chat?workflowUrl=civic-street-alerts-1796756560664">Civic street alerts</a> draft.</p>
+                    <p id="workflowStatus">Start Camera runs these models on every frame. Everyday mode keeps helmets, cars, and plates off the picture. Switch Scene to Traffic when the camera faces a road. The first frames take a few seconds while the models load.</p>
                     <ul>
                         <li>Cars, trucks, buses, motorcycles, bicycles, people</li>
                         <li>Rider with or without a helmet. <a href="https://universe.roboflow.com/gw-khadatkar-and-sv-wasule/helmet-and-no-helmet-rider-detection">Helmet model</a>, mAP 97%.</li>
@@ -770,7 +771,7 @@
                         <li>Overcrowded e-rickshaw: more than five people inside one e-rickshaw box. Hidden passengers are missed.</li>
                         <li>Number plate box only. The plate text is not read.</li>
                         <li>A book, card, or page in view is read aloud.</li>
-                        <li>A face is called angry, happy, sad, confused, or neutral. <a href="https://universe.roboflow.com/classroom-lzi7f/emotion-57ymy">Emotion</a>, CC BY 4.0.</li>
+                        <li>A close face is called angry, happy, sad, confused, or neutral, and that mood is spoken. A small face in the background stays on the card only. <a href="https://universe.roboflow.com/classroom-lzi7f/emotion-57ymy">Emotion</a>, CC BY 4.0.</li>
                     </ul>
                     <p>All models are from Roboflow Universe, CC BY 4.0. Tap Wrong on any card row to mark a bad identification; it is saved with the session and left out of the commentary. Speed is not detected. One frame cannot show overspeeding.</p>
                 </section>
@@ -954,6 +955,14 @@
                     <p id="briefingLabel" class="brand-kicker">Live inference</p>
                     <button type="button" id="voiceToggle" aria-pressed="true">Voice on</button>
                 </div>
+                <div class="lang-row">
+                    <label for="sceneMode">Scene</label>
+                    <select id="sceneMode">
+                        <option value="normal">Everyday</option>
+                        <option value="traffic">Traffic</option>
+                    </select>
+                </div>
+                <p id="sceneNote" class="briefing-time"></p>
                 <div class="lang-row">
                     <label for="voiceLang">Commentary</label>
                     <select id="voiceLang">
