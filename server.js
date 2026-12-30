@@ -20,6 +20,7 @@ try {
   console.error(`[Config] ${error.message}`);
   process.exit(1);
 }
+if (!config) process.exit(1);
 
 let store = null;
 if (dbConfigured(config)) {
@@ -57,7 +58,7 @@ const server = app.listen(config.port, (error) => {
   if (!config.roboflowKey) console.warn('  ROBOFLOW_API_KEY is not set. Cameras cannot start.');
   if (!auth.configured) {
     console.warn(config.production
-      ? '  CIVICLENS_USERS is not set, so nobody can sign in. Run: npm run add-user -- <name> admin'
+      ? '  No accounts in PostgreSQL or CIVICLENS_USERS, so nobody can sign in.'
       : '  No accounts set. Everyone on this machine has admin access. Production requires sign-in.');
   }
   if (auth.configured && !config.sessionSecretSet) console.warn('  SESSION_SECRET is not set. A restart signs everyone out.');

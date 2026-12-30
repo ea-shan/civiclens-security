@@ -67,7 +67,7 @@ function sameOrigin(req, res, next) {
 
 export function createApp(config, { roboflow, gemini = createGemini(config), fetcher, store } = {}) {
   const app = express();
-  const auth = createAuth(config);
+  const auth = createAuth({ ...config, users: store?.users?.length ? store.users : config.users });
   const streams = new Set();
   const nodes = new Map();
   const snapshotDir = path.join(config.dataDir, 'snapshots');

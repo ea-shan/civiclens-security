@@ -5,13 +5,27 @@ import { AGENCIES } from './agencies.js';
 const text = (value) => (typeof value === 'string' && value.trim() ? value.trim() : '');
 
 export function parseUsers(value) {
-  return text(value).split(',').map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+  let raw = text(value);
+  if ((raw.startsWith("'") && raw.endsWith("'")) || (raw.startsWith('"') && raw.endsWith('"'))) raw = raw.slice(1, -1).trim();
+  return raw.split(',').map((entry) => entry.trim()).filter(Boolean).map((entry) => {
     const [name, role, hash, ...rest] = entry.split(':');
     if (!/^[\w.-]{2,40}$/.test(name || '') || !['admin', 'operator', 'viewer'].includes(role) || !/^[0-9a-f]{32}\$[0-9a-f]{64}$/.test(hash || '') || rest.length) {
       throw new Error('CIVICLENS_USERS is not valid. Create entries with: npm run add-user -- <name> <admin|operator|viewer>');
     }
     return { name, role, hash };
   });
+}
+
+function readUsers(env) {
+  try {
+    return parseUsers(env.CIVICLENS_USERS);
+  } catch (error) {
+    if (text(env.DB_HOST)) {
+      console.warn(`[Config] ${error.message} Using accounts from PostgreSQL.`);
+      return [];
+    }
+    throw error;
+  }
 }
 
 function httpsUrl(value, key) {
@@ -53,7 +67,7 @@ export function loadConfig(env = process.env) {
     production,
     port: Number(env.PORT) || 3000,
     trustProxy: env.TRUST_PROXY === undefined ? (production ? 1 : false) : Number(env.TRUST_PROXY) || false,
-    users: parseUsers(env.CIVICLENS_USERS),
+    users: readUsers(env),
     sessionSecret: text(env.SESSION_SECRET) || randomBytes(32).toString('hex'),
     sessionSecretSet: Boolean(text(env.SESSION_SECRET)),
     dataDir: path.resolve(text(env.DATA_DIR) || 'data'),

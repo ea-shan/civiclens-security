@@ -230,6 +230,9 @@ test('the store survives a restart and sets a damaged file aside', async () => {
 
 test('bad settings stop the server at start', () => {
   assert.throws(() => loadConfig({ CIVICLENS_USERS: 'bob:admin:plaintext' }), /CIVICLENS_USERS/);
+  assert.equal(loadConfig({ CIVICLENS_USERS: `'boss:admin:${HASH}'` }).users[0].name, 'boss');
+  assert.deepEqual(loadConfig({ CIVICLENS_USERS: `'boss:admin:${HASH}'`, DB_HOST: 'db.example' }).users[0].role, 'admin');
+  assert.deepEqual(loadConfig({ CIVICLENS_USERS: 'not-valid', DB_HOST: 'db.example' }).users, []);
   assert.throws(() => loadConfig({ DISPATCH_WEBHOOK_FIRE: 'http://plain.example' }));
   assert.throws(() => loadConfig({ CAMERA_RTSP_DHANSIRI: 'http://x' }), /rtsp/);
 });

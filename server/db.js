@@ -8,7 +8,7 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIGRATIONS = path.join(ROOT, 'migrations');
 
 export function dbConfigured(config) {
-  return Boolean(config.dbHost && config.dbName && config.dbUser);
+  return Boolean(config?.dbHost && config?.dbName && config?.dbUser);
 }
 
 export function createPool(config) {
@@ -378,7 +378,22 @@ export async function loadProposals(pool) {
   }));
 }
 
-async function seedIfEmpty(pool, dataDir) {
+async function loadUsers(pool) {
+  const { rows } = await pool.query('SELECT name, role, password_hash FROM users ORDER BY name');
+  return rows.map((row) => ({ name: row.name, role: row.role, hash: row.password_hash }));
+}
+
+async function saveUsers(pool, users) {
+  for (const user of users) {
+    await pool.query(
+      `INSERT INTO users (name, role, password_hash) VALUES ($1, $2, $3)
+       ON CONFLICT (name) DO UPDATE SET role = EXCLUDED.role, password_hash = EXCLUDED.password_hash, updated_at = now()`,
+      [user.name, user.role, user.hash]
+    );
+  }
+}
+
+async function seedIfEmpty(pool, dataDir, users = []) {
   const sites = await loadSites(pool);
   if (!sites.length) {
     const fromDisk = readJson(dataDir, 'sites', DEFAULT_SITES);
@@ -394,19 +409,22 @@ async function seedIfEmpty(pool, dataDir) {
     const fromDisk = readJson(dataDir, 'sessions', []);
     if (Array.isArray(fromDisk) && fromDisk.length) await saveSessions(pool, fromDisk);
   }
+  const existing = await pool.query('SELECT 1 FROM users LIMIT 1');
+  if (!existing.rowCount && users.length) await saveUsers(pool, users);
 }
 
 export async function openPostgres(config) {
   const pool = createPool(config);
   await pool.query('SELECT 1');
   await migrate(pool);
-  await seedIfEmpty(pool, config.dataDir);
+  await seedIfEmpty(pool, config.dataDir, config.users);
   const sites = memoryDoc(await loadSites(pool), (value) => saveSites(pool, value));
   const incidents = memoryDoc(await loadIncidents(pool), (value) => saveIncidents(pool, value));
   const sessions = memoryDoc(await loadSessions(pool), (value) => saveSessions(pool, value));
   const inferences = memoryDoc(await loadInferences(pool), (value) => saveInferences(pool, value));
   const usage = memoryDoc(await loadUsage(pool), (value) => saveUsage(pool, value));
   const proposals = await loadProposals(pool);
+  const users = await loadUsers(pool);
   return {
     pool,
     sites,
@@ -415,6 +433,7 @@ export async function openPostgres(config) {
     inferences,
     usage,
     proposals,
+    users,
     async close() {
       await Promise.all([sites.flush(), incidents.flush(), sessions.flush(), inferences.flush(), usage.flush()]);
       await pool.end();
@@ -423,8 +442,9 @@ export async function openPostgres(config) {
 }
 
 export function checkMigrationSql() {
-  const sql = readFileSync(path.join(MIGRATIONS, '001_schema.sql'), 'utf8');
-  for (const table of ['sites', 'incidents', 'incident_timeline', 'incident_dispatches', 'sessions', 'session_samples', 'inferences', 'api_usage', 'chat_messages', 'chat_proposals']) {
+  const sql = readdirSync(MIGRATIONS).filter((name) => name.endsWith('.sql')).sort()
+    .map((name) => readFileSync(path.join(MIGRATIONS, name), 'utf8')).join('\n');
+  for (const table of ['sites', 'incidents', 'incident_timeline', 'incident_dispatches', 'sessions', 'session_samples', 'inferences', 'api_usage', 'chat_messages', 'chat_proposals', 'users']) {
     if (!sql.includes(`CREATE TABLE ${table}`)) throw new Error(table);
   }
   if (sql.includes('timestamp ') || sql.includes('varchar(') || sql.includes(' serial')) throw new Error('types');

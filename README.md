@@ -39,7 +39,7 @@ Open <http://localhost:3000>. In development with no accounts set, everyone has 
 
 ## Accounts
 
-Production requires sign-in. **Until `CIVICLENS_USERS` is set, nobody can sign in to a production server.**
+Production requires sign-in. Accounts live in PostgreSQL when `DB_HOST` is set. `CIVICLENS_USERS` is only needed to seed the first admin, or when there is no database. **Until an account exists, nobody can sign in to a production server.**
 
 ```bash
 npm run add-user -- asha admin
@@ -54,7 +54,7 @@ It asks for a password and prints an entry. Put it in `CIVICLENS_USERS`, with co
 | `ROBOFLOW_API_KEY` | none | Runs the vision models. Cameras cannot start without it |
 | `ROBOFLOW_PLAN` | `webrtc-gpu-small` | Roboflow GPU size for streams |
 | `ROBOFLOW_SERVER_URL` | Roboflow's hosted server | Uses another inference server |
-| `CIVICLENS_USERS` | none | Accounts. Required in production |
+| `CIVICLENS_USERS` | none | Seed accounts. Optional in production once PostgreSQL has users |
 | `SESSION_SECRET` | random at each start | Signs session cookies. Required in production, or a restart signs everyone out |
 | `GOOGLE_MAPS_API_KEY` | none | Google Maps with live traffic |
 | `GOOGLE_MAPS_MAP_ID` | Google's demo ID | Your own map style |
@@ -107,7 +107,7 @@ Run **one** server process. Live camera state is in memory. With `DB_HOST` set, 
 The [`Anybuild`](Anybuild) file holds the build settings.
 
 1. In the Wasmer dashboard, open your app and go to **Settings → Git**. [Connect the GitHub repository](https://docs.wasmer.io/edge/git/wasmer-for-github) and choose the deployment branch.
-2. Go to **Settings → Secrets** and add `ROBOFLOW_API_KEY`, `CIVICLENS_USERS` and `SESSION_SECRET`, plus the optional ones you want.
+2. Go to **Settings → Secrets** and add `ROBOFLOW_API_KEY`, `SESSION_SECRET`, and the `DB_*` values. Add `CIVICLENS_USERS` only to seed the first admin, and paste it without quotes.
 3. Attach [persistent storage](https://docs.wasmer.io/edge/guides/volumes/) and point `DATA_DIR` at it. Without it, a deployment can erase incidents.
 4. Push to the deployment branch, then check that `/api/health` shows `apiKeyConfigured` and `loginConfigured` as `true`.
 
