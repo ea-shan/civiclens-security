@@ -432,7 +432,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       usage.record({ provider: 'gemini', action: 'assess', user: req.user.name, ok: true });
       res.json(result);
     } catch (error) {
-      usage.record({ provider: 'gemini', action: 'assess', user: req.user.name, ok: false });
+      usage.record({ provider: 'gemini', action: 'assess', user: req.user.name, ok: false, detail: error.message });
       console.error('[Gemini] Scene check failed:', error.message);
       res.status(502).json({ error: 'The scene check did not finish. Try again.' });
     }
@@ -449,7 +449,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       usage.record({ provider: 'gemini', action: 'voice', user: req.user.name, ok: true });
       res.json({ line, audio: audio.data, mimeType: audio.mimeType });
     } catch (error) {
-      usage.record({ provider: 'gemini', action: 'voice', user: req.user.name, ok: false });
+      usage.record({ provider: 'gemini', action: 'voice', user: req.user.name, ok: false, detail: error.message });
       console.error('[Gemini] Voice failed:', error.message);
       const billing = /prepayment|credits|billing|402/i.test(error.message);
       res.status(502).json({ error: billing ? 'Gemini voice credits are depleted. Add billing in AI Studio. The browser voice will try next.' : 'The voice service is unavailable' });
