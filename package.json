@@ -7,7 +7,7 @@
     "dev": "node server.js",
     "build": "vite build",
     "start": "NODE_ENV=production node server.js",
-    "test": "node src/briefing.js && node src/sessions.js && node src/lib/voice.js && node server/agent.js && node server/usage.js && node server/db.js && node --test test/*.test.js",
+    "test": "node src/briefing.js && node src/sessions.js && node src/lib/voice.js && node server/agent.js && node server/duplex.js && node server/usage.js && node server/db.js && node --test test/*.test.js",
     "add-user": "node scripts/add-user.js"
   },
   "keywords": [

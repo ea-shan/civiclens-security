@@ -8,6 +8,7 @@ import { $, ago, clock, dateTime, el, icon, percent, setText, toast } from "./li
 import { LiveCamera, listCameras, still } from "./lib/live.js";
 import { SiteMap } from "./lib/map.js";
 import { Commentator, speakChatLine, stopChatVoice, unlockChatVoice } from "./lib/voice.js";
+import { startDuplex } from "./lib/duplex.js";
 import { closeIncident, incidentBadges, renderIncident, SEVERITY_ORDER } from "./incidents.js";
 
 const DEFAULTS = {
@@ -1140,6 +1141,8 @@ let chatBound = false;
 let chatTalk = false;
 let chatBusy = false;
 let chatHear = null;
+let chatDuplex = null;
+const liveLines = new Map();
 const chatLang = () => ({ en: "en-IN", hi: "hi-IN", as: "as-IN" }[prefs.lang] || "en-IN");
 function setChatState(state, label) {
   $("chatPanel").dataset.state = state;
@@ -1187,6 +1190,60 @@ function stopHear() {
   chatHear?.stop();
   chatHear = null;
 }
+function stopDuplex() {
+  chatDuplex?.stop();
+  chatDuplex = null;
+  liveLines.clear();
+}
+function paintLiveLine(id, role, text, replace = false) {
+  let index = liveLines.get(id);
+  if (index == null) {
+    chatHistory.push({ role, content: "" });
+    index = chatHistory.length - 1;
+    liveLines.set(id, index);
+  }
+  chatHistory[index].content = replace ? text : `${chatHistory[index].content}${text}`;
+  paintChat();
+}
+async function onDuplexEvent(event) {
+  if (event.event_type === "output.transcript.start") {
+    paintLiveLine(event.transcript_id, event.source === "user" ? "user" : "assistant", "");
+  } else if (event.event_type === "output.transcript.delta" && event.transcription_type !== "interim" && event.text) {
+    paintLiveLine(event.transcript_id, event.source === "user" ? "user" : "assistant", event.text);
+  } else if (event.event_type === "function_call") {
+    let args = event.arguments;
+    if (typeof args === "string") {
+      try { args = JSON.parse(args); } catch { args = {}; }
+    }
+    try {
+      const reply = await api("/chat/duplex/tool", { method: "POST", body: { name: event.name, arguments: args || {} } });
+      chatDuplex?.send({ event_type: "function_result", call_id: event.call_id, name: event.name, is_error: Boolean(reply.result?.error), result: reply.result });
+      if (reply.proposals?.[0]) showProposal(reply.proposals[0]);
+      if (reply.draft) fillChatReport(reply.draft);
+    } catch (error) {
+      chatDuplex?.send({ event_type: "function_result", call_id: event.call_id, name: event.name, is_error: true, result: { error: error.message } });
+    }
+  } else if (event.event_type === "interaction.requires_reconnection") {
+    toast("The duplex conversation needs the microphone again");
+  } else if (event.event_type === "error") {
+    toast(event.error?.message || event.message || "Duplex conversation failed", "error");
+  }
+}
+async function startTalk() {
+  stopHear();
+  stopChatVoice();
+  try {
+    chatDuplex = await startDuplex({
+      onEvent: onDuplexEvent,
+      onState: (state) => setChatState(state === "live" ? "listen" : "wait", state === "live" ? "Duplex · live" : "Duplex · connecting")
+    });
+    $("chatMic").setAttribute("aria-pressed", "true");
+  } catch (error) {
+    stopDuplex();
+    toast(error.message, "error");
+    startHear();
+  }
+}
 function startHear() {
   if (!Hear) {
     toast("This browser cannot hear voice commands", "error");
@@ -1215,6 +1272,7 @@ function startHear() {
 async function sendChat(text) {
   if (!text || chatBusy) return;
   chatBusy = true;
+  stopDuplex();
   stopHear();
   chatHistory.push({ role: "user", content: text });
   $("chatInput").value = "";
@@ -1232,7 +1290,7 @@ async function sendChat(text) {
     paintChat();
   }
   chatBusy = false;
-  if (chatTalk) startHear();
+  if (chatTalk) startTalk();
   else setChatState("ready", "Gemma · ready");
 }
 
@@ -1280,20 +1338,22 @@ function setupChat() {
     $("chatPanel").hidden = !open;
     $("chatBtn").setAttribute("aria-pressed", String(open));
     if (open) $("chatInput").focus();
-    else { chatTalk = false; stopHear(); stopChatVoice(); }
+    else { chatTalk = false; stopDuplex(); stopHear(); stopChatVoice(); }
   });
   $("chatClose").addEventListener("click", () => {
     $("chatPanel").hidden = true;
     $("chatBtn").setAttribute("aria-pressed", "false");
     chatTalk = false;
+    stopDuplex();
     stopHear();
     stopChatVoice();
     $("chatMic").setAttribute("aria-pressed", "false");
   });
   $("chatMic").addEventListener("click", () => {
     chatTalk = !chatTalk;
-    if (chatTalk) { unlockChatVoice(); startHear(); }
+    if (chatTalk) { unlockChatVoice(); startTalk(); }
     else {
+      stopDuplex();
       stopHear();
       stopChatVoice();
       $("chatMic").setAttribute("aria-pressed", "false");

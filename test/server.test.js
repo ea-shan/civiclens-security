@@ -179,6 +179,30 @@ test('starting a camera ignores a workflow sent by the browser and hides upstrea
   assert.ok(!logged.join().includes('topsecret') && !logged.join().includes('u:p@'));
 });
 
+test('duplex conversation needs a Gemini key and stays with the operator who started it', async () => {
+  const asked = [];
+  const fetcher = async (url, options) => {
+    asked.push(String(url));
+    if (String(url).includes('openrouter')) return { ok: true, json: async () => ({ choices: [{ message: { content: 'ok' } }] }) };
+    if (String(url).endsWith(':webrtc')) return { ok: true, json: async () => ({ answer_sdp: 'v=0\r\nanswer' }) };
+    return { ok: true, json: async () => ({ id: 'ix-1' }) };
+  };
+  const bare = await boot({}, { fetcher });
+  const deskBare = await bare.signIn('desk');
+  assert.equal((await bare.call('POST', '/api/chat/duplex', { as: deskBare, body: {} })).status, 503);
+  const { call, signIn } = await boot({ GEMINI_API_KEY: 'k' }, { fetcher });
+  const desk = await signIn('desk');
+  const other = await signIn('boss');
+  assert.equal((await call('POST', '/api/chat/duplex', { body: {} })).status, 401);
+  const started = await call('POST', '/api/chat/duplex', { as: desk, body: {} });
+  assert.deepEqual([started.status, started.data.id, started.data.model], [200, 'ix-1', 'gemini-live-duplex-1']);
+  assert.equal((await call('POST', '/api/chat/duplex/webrtc', { as: other, body: { id: 'ix-1', offer_sdp: 'v=0' } })).status, 404);
+  assert.equal((await call('POST', '/api/chat/duplex/webrtc', { as: desk, body: { id: 'ix-1', offer_sdp: 'nope' } })).status, 400);
+  const answered = await call('POST', '/api/chat/duplex/webrtc', { as: desk, body: { id: 'ix-1', offer_sdp: 'v=0\r\noffer' } });
+  assert.deepEqual([answered.status, answered.data.answer_sdp], [200, 'v=0\r\nanswer']);
+  assert.ok(asked.some((url) => url.includes('gemini-live-duplex-1') || url.includes('/interactions')));
+});
+
 test('voice and scene check validate input and limit each person separately', async () => {
   const gemini = { speak: async () => ({ data: 'AA==', mimeType: 'audio/wav' }), assess: async () => ({ summary: 'ok', hazards: [] }) };
   const { call, signIn } = await boot({ GEMINI_API_KEY: 'k' }, { gemini });

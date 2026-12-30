@@ -7,6 +7,7 @@ import { ACK_SECONDS, INCIDENT_TYPES } from './agencies.js';
 import { createAuth } from './auth.js';
 import { dispatchIncident } from './dispatch.js';
 import { cleanDraft, createAgent } from './agent.js';
+import { createDuplex } from './duplex.js';
 import { createGemini, VOICE_LANGUAGES } from './gemini.js';
 import { createIncidents } from './incidents.js';
 import { createLimit } from './limits.js';
@@ -46,7 +47,7 @@ function securityHeaders(config) {
         fontSrc: ["'self'", 'data:', ...(google.length ? ['https://fonts.gstatic.com'] : [])],
         imgSrc: ["'self'", 'data:', 'blob:', 'https://tile.openstreetmap.org', ...google],
         mediaSrc: ["'self'", 'data:', 'blob:'],
-        connectSrc: ["'self'", ...(google.length ? ['data:', 'blob:', ...google] : [])],
+        connectSrc: ["'self'", ...(config.geminiKey ? ['https://generativelanguage.googleapis.com'] : []), ...(google.length ? ['data:', 'blob:', ...google] : [])],
         frameSrc: google.length ? ['https://*.google.com'] : ["'none'"],
         workerSrc: ["'self'", 'blob:'],
         objectSrc: ["'none'"],
@@ -133,6 +134,8 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
   const usage = createUsage(usageDoc);
   const proposals = new Map((store?.proposals || []).map((item) => [item.id, item]));
   const agent = createAgent(config, fetcher);
+  const duplex = createDuplex(config, fetcher);
+  const duplexCalls = new Map();
   const sites = () => siteDoc.value;
   const cameras = () => (cameraDoc.value && typeof cameraDoc.value === 'object' && !Array.isArray(cameraDoc.value) ? cameraDoc.value : {});
   const rtspUrl = (siteId) => cameras()[siteId] || config.rtsp[siteId];
@@ -228,7 +231,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       dispatchLive: config.dispatchLive,
       profiles: PROFILES,
       rtspSites: rtspSites(),
-      capabilities: { inference: Boolean(config.roboflowKey), gemini: Boolean(config.geminiKey), visionModel: config.geminiVision, agent: Boolean(config.openrouterKey) },
+      capabilities: { inference: Boolean(config.roboflowKey), gemini: Boolean(config.geminiKey), visionModel: config.geminiVision, agent: Boolean(config.openrouterKey), duplex: Boolean(config.geminiKey) },
       maps: { key: config.mapsKey, mapId: config.mapsId },
       storage: { durable: incidentDoc.durable, retentionDays: config.retentionDays, database: store ? 'postgresql' : 'json' }
     });
@@ -563,6 +566,39 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       console.error('[Agent]', error.message);
       res.status(502).json({ error: 'The CivicLens agent could not answer. Try again.' });
     }
+  });
+  app.post('/api/chat/duplex', ...operator, limits.chat.guard, json, async (req, res) => {
+    try {
+      const session = await duplex.start();
+      duplexCalls.set(session.id, req.user.name);
+      usage.record({ provider: 'gemini', action: 'duplex', user: req.user.name, ok: true });
+      res.json(session);
+    } catch (error) {
+      usage.record({ provider: 'gemini', action: 'duplex', user: req.user.name, ok: false, detail: error.message });
+      console.error('[Duplex]', error.message);
+      res.status(config.geminiKey ? 502 : 503).json({
+        error: config.geminiKey ? 'The duplex conversation could not start. Try again.' : 'GEMINI_API_KEY is not set on the server'
+      });
+    }
+  });
+  app.post('/api/chat/duplex/webrtc', ...operator, json, async (req, res) => {
+    const id = typeof req.body?.id === 'string' ? req.body.id : '';
+    const offer = typeof req.body?.offer_sdp === 'string' ? req.body.offer_sdp : '';
+    if (!id || duplexCalls.get(id) !== req.user.name) return res.status(404).json({ error: 'No such duplex session' });
+    if (!offer.startsWith('v=0')) return res.status(400).json({ error: 'Send a WebRTC offer' });
+    try {
+      res.json({ answer_sdp: await duplex.answer(id, offer) });
+    } catch (error) {
+      console.error('[Duplex]', error.message);
+      res.status(502).json({ error: 'The duplex conversation could not connect. Try again.' });
+    }
+  });
+  app.post('/api/chat/duplex/tool', ...operator, json, async (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name : '';
+    const args = req.body?.arguments && typeof req.body.arguments === 'object' && !Array.isArray(req.body.arguments) ? req.body.arguments : {};
+    const result = await runTool(name, args, req.user);
+    const pending = [...proposals.values()].filter((item) => item.by === req.user.name && item.state === 'pending');
+    res.json({ result, proposals: pending, draft: result?.form || null });
   });
   app.post('/api/chat/proposals/:id/:decision', ...operator, json, async (req, res) => {
     const proposal = proposals.get(req.params.id);

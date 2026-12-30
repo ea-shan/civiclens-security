@@ -33,7 +33,7 @@ export function cleanDraft(args = {}, sites = []) {
   };
 }
 
-const TOOLS = [
+export const TOOLS = [
   {
     type: 'function',
     function: {
@@ -111,7 +111,7 @@ const TOOLS = [
   }
 ];
 
-const SYSTEM = `You are the CivicLens agent for the Golaghat control room, built from the December 2026 district proposal: SEE, UNDERSTAND, RESPOND.
+export const SYSTEM = `You are the CivicLens agent for the Golaghat control room, built from the December 2026 district proposal: SEE, UNDERSTAND, RESPOND.
 The proposal has two parts: an Integrated Traffic Management System and AI OCR CCTV surveillance. Ordinary CCTV records; this system detects, alerts and advises. An authorised officer verifies every alert before enforcement.
 Pilot detections: overloaded e-rickshaw, rider or pillion without a helmet, peak-hour congestion. Optional: triple riding, accident, stray cattle, waterlogging.
 You can answer from the live incident list, camera inference snapshots, saved sessions, and this proposal brief. Use tools before guessing.
