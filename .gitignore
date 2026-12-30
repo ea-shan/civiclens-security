@@ -25,3 +25,4 @@ Thumbs.db
 
 # Incidents, evidence pictures and site changes
 /data/
+*tmp*

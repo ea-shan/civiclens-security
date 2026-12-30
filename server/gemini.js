@@ -2,9 +2,9 @@ import { INCIDENT_TYPES } from './agencies.js';
 
 const URL_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const VOICE_STYLE = {
-  en: 'Warm conversational Indian English, like a person standing next to the camera.',
-  hi: 'Warm conversational Hindi. Do not switch into English.',
-  as: 'Speak pure Assamese, অসমীয়া as spoken in Golaghat. Never Bengali words and never a Bengali accent. Say মই, not আমি.'
+  en: 'Calm, natural Indian English, speaking at a brisk conversational pace. Subtle, like a colleague in the control room.',
+  hi: 'Calm, natural Hindi, speaking at a brisk conversational pace. Do not switch into English.',
+  as: 'Speak pure Assamese, অসমীয়া as spoken in Golaghat, at a brisk conversational pace. Never Bengali words and never a Bengali accent. Say মই, not আমি.'
 };
 export const VOICE_LANGUAGES = new Set(Object.keys(VOICE_STYLE));
 
@@ -88,23 +88,42 @@ export function createGemini(config, fetcher = fetch) {
     return json.candidates?.[0]?.content?.parts || [];
   }
 
+  async function speakOnce(model, line, lang) {
+    const response = await fetcher('https://generativelanguage.googleapis.com/v1beta/interactions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': config.geminiKey },
+      body: JSON.stringify({
+        model,
+        input: [{
+          type: 'user_input',
+          content: [{ type: 'text', text: line, annotations: [{ type: 'speech_metadata', style: VOICE_STYLE[lang] }] }]
+        }],
+        response_format: { type: 'audio' },
+        generation_config: { speech_config: [{ voice: config.geminiVoice }] }
+      }),
+      signal: AbortSignal.timeout(20000)
+    });
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(json.error?.message || `Gemini returned ${response.status}`);
+    const blocks = (json.steps || []).flatMap((step) => step.content || []);
+    const audio = [...blocks].reverse().find((part) => part.type === 'audio' && part.data)
+      || json.output_audio;
+    if (!audio?.data) throw new Error('Gemini returned no audio');
+    return playableAudio(audio.data, audio.mime_type || audio.mimeType || 'audio/wav');
+  }
+
   return {
     async speak(line, lang) {
       let lastError;
       for (const model of [current, ...ttsModels.filter((item) => item !== current)]) {
         try {
-          const parts = await call(model, {
-            contents: [{ role: 'user', parts: [{ text: line, speech_metadata: { style: VOICE_STYLE[lang] } }] }],
-            generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: config.geminiVoice } } }
-          });
-          const audio = parts.find((part) => part.inlineData)?.inlineData;
-          if (!audio?.data) throw new Error('Gemini returned no audio');
+          const audio = await speakOnce(model, line, lang);
           if (model !== current) console.warn(`[Gemini] ${current} unavailable, speaking with ${model}`);
           current = model;
-          return playableAudio(audio.data, audio.mimeType);
+          return audio;
         } catch (error) {
           lastError = error;
-          if (!/quota|rate.?limit|resource exhausted|429|not found|not supported/i.test(error.message)) throw error;
+          if (!/quota|rate.?limit|resource exhausted|429|402|not found|not supported|credits|billing/i.test(error.message)) throw error;
         }
       }
       throw lastError;
@@ -118,3 +137,4 @@ export function createGemini(config, fetcher = fetch) {
     }
   };
 }
+

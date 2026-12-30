@@ -1,195 +1,231 @@
 <!doctype html>
 <html lang="en" data-theme="light">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="CivicLens is a traffic and civic safety control room by AgentiQ Technologies.">
-  <meta name="theme-color" content="#0b3d91">
-  <title>CivicLens control room · AgentiQ Technologies</title>
-  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <script type="module" src="./app.js"></script>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <meta name="description" content="CivicLens is a traffic and civic safety control room by AgentiQ Technologies.">
+ <meta name="theme-color" content="#0b3d91">
+ <title>CivicLens control room · AgentiQ Technologies</title>
+ <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+ <script type="module" src="./app.js"></script>
 </head>
 <body>
-  <a class="skip" href="#main">Skip to content</a>
-
-  <section id="login" class="login" hidden>
-    <form id="loginForm" class="login-card">
-      <div class="brand big"><img src="./favicon.svg" alt="" width="44" height="44"><div><strong>CivicLens</strong><span>by AgentiQ Technologies</span></div></div>
-      <h1>Sign in to the control room</h1>
-      <p id="loginSetup" class="notice" hidden>No operator accounts are set up on this server. An administrator needs to add <code>CIVICLENS_USERS</code>. The README has the steps.</p>
-      <label>Name<input id="loginName" autocomplete="username" required maxlength="40"></label>
-      <label>Password<input id="loginPassword" type="password" autocomplete="current-password" required maxlength="200"></label>
-      <p id="loginError" class="error" role="alert" hidden></p>
-      <button class="primary" type="submit">Sign in</button>
-    </form>
-  </section>
-
-  <div id="shell" hidden>
-    <header class="top">
-      <div class="brand"><img src="./favicon.svg" alt="" width="32" height="32"><div><strong>CivicLens</strong><span>AgentiQ Technologies</span></div></div>
-      <nav id="nav" aria-label="Sections">
-        <a href="#operations">Operations</a>
-        <a href="#incidents">Incidents <b id="navCount" class="count" hidden></b></a>
-        <a href="#map">Map</a>
-        <a href="#settings">Settings</a>
-      </nav>
-      <div class="top-end">
-        <span id="link" class="link" data-state="wait">Connecting</span>
-        <time id="clock" class="clock"></time>
-        <button id="soundBtn" class="icon-btn" type="button"></button>
-        <button id="themeBtn" class="icon-btn" type="button"></button>
-        <span id="who" class="who"></span>
-        <button id="signOut" class="quiet" type="button">Sign out</button>
+ <a class="skip" href="#main">Skip to content</a>
+ <section id="login" class="login" hidden>
+  <form id="loginForm" class="login-card">
+   <div class="brand big"><img src="./favicon.svg" alt="" width="44" height="44"><div><strong>CivicLens</strong><span>by AgentiQ Technologies</span></div></div>
+   <h1>Sign in to the control room</h1>
+   <p id="loginSetup" class="notice" hidden>No operator accounts are set up on this server. An administrator needs to add <code>CIVICLENS_USERS</code>. The README has the steps.</p>
+   <label>Name<input id="loginName" autocomplete="username" required maxlength="40"></label>
+   <label>Password<input id="loginPassword" type="password" autocomplete="current-password" required maxlength="200"></label>
+   <p id="loginError" class="error" role="alert" hidden></p>
+   <button class="primary" type="submit">Sign in</button>
+  </form>
+ </section>
+ <div id="shell" hidden>
+  <header class="top">
+   <div class="brand"><img src="./favicon.svg" alt="" width="32" height="32"><div><strong>CivicLens</strong><span>AgentiQ Technologies</span></div></div>
+   <nav id="nav" aria-label="Sections">
+    <a href="#operations">Operations</a>
+    <a href="#incidents">Incidents <b id="navCount" class="count" hidden></b></a>
+    <a href="#map">Map</a>
+    <a href="#settings">Settings</a>
+   </nav>
+   <div class="top-end">
+    <span id="link" class="link" data-state="wait">Connecting</span>
+    <time id="clock" class="clock"></time>
+    <button id="chatBtn" type="button" aria-pressed="false">CivicLens agent</button>
+  <button id="soundBtn" class="icon-btn" type="button"></button>
+    <button id="themeBtn" class="icon-btn" type="button"></button>
+    <span id="who" class="who"></span>
+    <button id="signOut" class="quiet" type="button">Sign out</button>
+   </div>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+ <div id="agentAlert" class="agent-alert" hidden>
+  <p>CivicLens agent is ready. Open it to ask about incidents, camera data, or to report one.</p>
+  <button id="agentAlertOpen" class="primary" type="button">Open CivicLens agent</button>
+  <button id="agentAlertClose" class="icon-btn" type="button" aria-label="Dismiss"></button>
+ </div>
+  <main id="main" tabindex="-1">
+   <section data-view="operations">
+    <h1 class="sr">Operations</h1>
+    <div id="metrics" class="metrics"></div>
+    <div class="ops">
+     <div class="ops-main">
+      <section class="panel live" aria-labelledby="liveTitle">
+       <header>
+        <div><h2 id="liveTitle">Live camera</h2><p id="liveStatus" role="status">Camera off</p></div>
+        <div class="row">
+         <label class="inline">Site<select id="siteSelect"></select></label>
+         <button id="startBtn" class="primary" type="button">Start camera</button>
+         <button id="stopBtn" class="danger" type="button" hidden>Stop</button>
+        </div>
+       </header>
+       <div id="stage" class="stage" data-state="idle">
+        <video id="video" autoplay playsinline muted></video>
+        <img id="remote" alt="" hidden>
+        <div id="stageEmpty" class="stage-empty"></div>
+        <div id="stageLoad" class="stage-load" hidden>
+         <div class="stage-load-card">
+          <div class="stage-load-head"><b id="loadTitle" aria-live="polite">Starting detection</b><span id="loadTime" aria-live="polite">0 s</span></div>
+          <div id="loadBar" class="load-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="8" aria-label="Detection startup"><i></i></div>
+          <ol id="loadSteps" class="load-steps">
+           <li data-step="camera">Open camera</li>
+           <li data-step="link">Connect</li>
+           <li data-step="models">Load models</li>
+           <li data-step="frame">First annotated frame</li>
+          </ol>
+          <div id="loadModels" class="load-models" role="group" aria-label="Models loading"></div>
+          <p id="loadHint" class="hint">Aim the camera while the models load. Tap a model to see what it looks for.</p>
+         </div>
+        </div>
+        <div class="stage-tags"><span id="stageLive" class="tag live-tag" hidden>LIVE</span><span id="stageSite" class="tag"></span><span id="stageFps" class="tag" hidden></span></div>
+       </div>
+       <div class="toolbar">
+        <div id="sceneMode" class="segment" role="group" aria-label="Scene"><button type="button" data-mode="traffic">Traffic</button><button type="button" data-mode="everyday">Everyday</button></div>
+        <button id="checkBtn" type="button">AI scene check</button>
+        <button id="reportBtn" type="button">Report incident</button>
+        <span class="grow"></span>
+        <button id="flipBtn" type="button">Front camera</button>
+        <button id="rotateBtn" type="button">Rotate</button>
+        <button id="fullBtn" type="button">Full screen</button>
+       </div>
+       <div id="sceneCheck" class="scene-check" hidden></div>
+      </section>
+      <section class="panel wall-panel" aria-labelledby="wallTitle">
+       <header><div><h2 id="wallTitle">Camera wall</h2><p>Golaghat district. A site goes live when any signed-in device starts its camera.</p></div></header>
+       <div id="wall" class="wall"></div>
+      </section>
+     </div>
+     <aside class="ops-side">
+      <section class="panel queue" aria-labelledby="queueTitle">
+       <header><div><h2 id="queueTitle">Alert queue</h2><p id="queueNote"></p></div><a href="#incidents">All incidents</a></header>
+       <ol id="queue" class="alerts"></ol>
+      </section>
+      <section class="panel" aria-labelledby="miniTitle">
+       <header><div><h2 id="miniTitle">Site map</h2><p id="miniNote"></p></div><a href="#map">Full map</a></header>
+       <div id="miniMap" class="map mini"></div>
+      </section>
+      <section class="panel" aria-labelledby="riskTitle">
+       <header><div><h2 id="riskTitle">Risk score</h2><p>What makes up the score right now</p></div></header>
+       <div id="risk"></div>
+      </section>
+     </aside>
+    </div>
+    <div class="thirds">
+     <section class="panel wide" aria-labelledby="aiTitle">
+      <header><div><h2 id="aiTitle">AI inference</h2><p id="aiNote"></p></div><span id="aiState" class="state" data-state="idle">Idle</span></header>
+      <div id="pipeline" class="pipeline"></div>
+      <div class="scroll-x"><table id="models"><thead><tr><th>Stage</th><th>Model</th><th>Threshold</th><th>In view</th><th>Mean score</th></tr></thead><tbody></tbody></table></div>
+     </section>
+     <section class="panel" aria-labelledby="detTitle">
+      <header><div><h2 id="detTitle">Detections and scores</h2><p>Mark a wrong one to drop it from scores and alerts</p></div></header>
+      <div id="detections" class="detections"></div>
+     </section>
+    </div>
+    <div class="thirds even">
+     <section class="panel" aria-labelledby="trendTitle"><header><div><h2 id="trendTitle">Density and risk</h2><p>Last 15 minutes at this site, 0 to 100</p></div></header><div id="trend" class="chart"></div></section>
+     <section class="panel" aria-labelledby="mixTitle"><header><div><h2 id="mixTitle">Vehicles counted</h2><p>Each tracked vehicle once, this session</p></div></header><div id="mix"></div></section>
+     <section class="panel talk" aria-labelledby="talkTitle">
+      <header><div><h2 id="talkTitle">Commentary</h2><p id="voiceNote"></p></div>
+       <div class="row"><select id="langSelect" aria-label="Commentary language"><option value="en">English</option><option value="hi" lang="hi">हिन्दी</option><option value="as" lang="as">অসমীয়া</option></select><button id="voiceBtn" type="button" aria-pressed="false">Voice off</button></div></header>
+      <p id="now" class="now"></p>
+      <ol id="transcript" class="transcript"></ol>
+     </section>
+    </div>
+   </section>
+   <section data-view="incidents" hidden>
+    <div class="page-head"><div><h1>Incidents</h1><p id="incidentNote"></p></div><div class="row"><button id="reportBtn2" class="primary" type="button">Report incident</button><button id="exportBtn" type="button">Export CSV</button></div></div>
+    <div class="filters">
+     <label>Status<select id="filterStatus"><option value="open">Open</option><option value="all">All</option><option value="new">New</option><option value="acknowledged">Acknowledged</option><option value="dispatched">Dispatched</option><option value="resolved">Resolved</option><option value="dismissed">Dismissed</option></select></label>
+     <label>Severity<select id="filterSeverity"><option value="">Any</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label>
+     <label>Site<select id="filterSite"></select></label>
+    </div>
+    <div class="panel scroll-x"><table id="incidentTable"><thead><tr><th>Reference</th><th>Incident</th><th>Severity</th><th>Site</th><th>Score</th><th>Status</th><th>Opened</th></tr></thead><tbody></tbody></table></div>
+   </section>
+   <section data-view="map" hidden>
+    <div class="page-head"><div><h1>Map</h1><p id="mapNote"></p></div>
+     <div class="row"><button id="mapAll" type="button">Show all sites</button><button id="mapTraffic" type="button" aria-pressed="true">Traffic layer</button><button id="mapEdit" type="button" aria-pressed="false">Move pins</button></div></div>
+    <div class="map-layout"><div id="bigMap" class="map"></div><ul id="siteList" class="site-list"></ul></div>
+   </section>
+   <section data-view="settings" hidden>
+    <div class="page-head"><div><h1>Settings</h1><p>Camera and alert choices are saved on this device. Sites are shared with everyone.</p></div></div>
+    <div class="settings">
+     <section class="panel"><header><h2>Camera</h2></header><div class="fields">
+      <label>Source<select id="sourceSelect"></select></label>
+      <label>Resolution<select id="resolution"><option value="1280x720">720p, recommended</option><option value="1920x1080">1080p, sharper for distant riders</option><option value="640x480">VGA, for slow networks</option></select></label>
+      <label>Frame rate<select id="fps"><option value="15">15 fps</option><option value="24">24 fps</option><option value="30">30 fps</option></select></label>
+      <label class="check"><input id="shareLocation" type="checkbox"> Track this device's location while the camera is live</label>
+     </div></section>
+     <section class="panel"><header><h2>Detection</h2></header><div class="fields">
+      <label>Accuracy<select id="profile"><option value="fast">Fast: RF-DETR Nano</option><option value="balanced">Balanced: RF-DETR Small</option><option value="accurate">Accurate: RF-DETR Medium</option></select></label>
+      <label>Region<select id="region"><option value="ap">Asia Pacific</option><option value="us">United States</option><option value="eu">Europe</option></select></label>
+      <label>Session length<select id="timeout"><option value="3600">60 minutes</option><option value="600">10 minutes</option></select></label>
+      <label class="check"><input id="privacy" type="checkbox"> Blur people and vehicles in the picture</label>
+      <label class="check"><input id="plates" type="checkbox"> Read number plates in Traffic mode. Treat each reading as unverified</label>
+      <label class="check"><input id="custom" type="checkbox"> Use my own Roboflow workflow</label>
+      <div id="customFields" class="fields sub" hidden>
+       <label>Workspace<input id="cWorkspace" maxlength="100"></label><label>Workflow ID<input id="cWorkflow" maxlength="100"></label>
+       <label>Image input<input id="cInput" maxlength="100"></label><label>Video output<input id="cStream" maxlength="100"></label>
+       <label>Data outputs, comma separated<input id="cData" maxlength="300"></label>
       </div>
-    </header>
-
-    <div id="banner" class="banner" hidden></div>
-
-    <main id="main" tabindex="-1">
-      <!-- Operations -->
-      <section data-view="operations">
-        <h1 class="sr">Operations</h1>
-        <div id="metrics" class="metrics"></div>
-        <div class="ops">
-          <div class="ops-main">
-            <section class="panel live" aria-labelledby="liveTitle">
-              <header>
-                <div><h2 id="liveTitle">Live camera</h2><p id="liveStatus" role="status">Camera off</p></div>
-                <div class="row">
-                  <label class="inline">Site<select id="siteSelect"></select></label>
-                  <button id="startBtn" class="primary" type="button">Start camera</button>
-                  <button id="stopBtn" class="danger" type="button" hidden>Stop</button>
-                </div>
-              </header>
-              <div id="stage" class="stage" data-state="idle">
-                <video id="video" autoplay playsinline muted></video>
-                <img id="remote" alt="" hidden>
-                <div id="stageEmpty" class="stage-empty"></div>
-                <div class="stage-tags"><span id="stageLive" class="tag live-tag" hidden>LIVE</span><span id="stageSite" class="tag"></span><span id="stageFps" class="tag" hidden></span></div>
-              </div>
-              <div class="toolbar">
-                <div id="sceneMode" class="segment" role="group" aria-label="Scene"><button type="button" data-mode="traffic">Traffic</button><button type="button" data-mode="everyday">Everyday</button></div>
-                <button id="checkBtn" type="button">AI scene check</button>
-                <button id="reportBtn" type="button">Report incident</button>
-                <span class="grow"></span>
-                <button id="flipBtn" type="button">Front camera</button>
-                <button id="rotateBtn" type="button">Rotate</button>
-                <button id="fullBtn" type="button">Full screen</button>
-              </div>
-              <div id="sceneCheck" class="scene-check" hidden></div>
-            </section>
-
-            <section class="panel wall-panel" aria-labelledby="wallTitle">
-              <header><div><h2 id="wallTitle">Camera wall</h2><p>Golaghat district. A site goes live when any signed-in device starts its camera.</p></div></header>
-              <div id="wall" class="wall"></div>
-            </section>
-          </div>
-
-          <aside class="ops-side">
-            <section class="panel queue" aria-labelledby="queueTitle">
-              <header><div><h2 id="queueTitle">Alert queue</h2><p id="queueNote"></p></div><a href="#incidents">All incidents</a></header>
-              <ol id="queue" class="alerts"></ol>
-            </section>
-            <section class="panel" aria-labelledby="miniTitle">
-              <header><div><h2 id="miniTitle">Site map</h2><p id="miniNote"></p></div><a href="#map">Full map</a></header>
-              <div id="miniMap" class="map mini"></div>
-            </section>
-            <section class="panel" aria-labelledby="riskTitle">
-              <header><div><h2 id="riskTitle">Risk score</h2><p>What makes up the score right now</p></div></header>
-              <div id="risk"></div>
-            </section>
-          </aside>
-        </div>
-
-        <div class="thirds">
-          <section class="panel wide" aria-labelledby="aiTitle">
-            <header><div><h2 id="aiTitle">AI inference</h2><p id="aiNote"></p></div><span id="aiState" class="state" data-state="idle">Idle</span></header>
-            <div id="pipeline" class="pipeline"></div>
-            <div class="scroll-x"><table id="models"><thead><tr><th>Stage</th><th>Model</th><th>Threshold</th><th>In view</th><th>Mean score</th></tr></thead><tbody></tbody></table></div>
-          </section>
-          <section class="panel" aria-labelledby="detTitle">
-            <header><div><h2 id="detTitle">Detections and scores</h2><p>Mark a wrong one to drop it from scores and alerts</p></div></header>
-            <div id="detections" class="detections"></div>
-          </section>
-        </div>
-
-        <div class="thirds even">
-          <section class="panel" aria-labelledby="trendTitle"><header><div><h2 id="trendTitle">Density and risk</h2><p>Last 15 minutes at this site, 0 to 100</p></div></header><div id="trend" class="chart"></div></section>
-          <section class="panel" aria-labelledby="mixTitle"><header><div><h2 id="mixTitle">Vehicles counted</h2><p>Each tracked vehicle once, this session</p></div></header><div id="mix"></div></section>
-          <section class="panel talk" aria-labelledby="talkTitle">
-            <header><div><h2 id="talkTitle">Commentary</h2><p id="voiceNote"></p></div>
-              <div class="row"><select id="langSelect" aria-label="Commentary language"><option value="en">English</option><option value="hi" lang="hi">हिन्दी</option><option value="as" lang="as">অসমীয়া</option></select><button id="voiceBtn" type="button" aria-pressed="false">Voice off</button></div></header>
-            <p id="now" class="now"></p>
-            <ol id="transcript" class="transcript"></ol>
-          </section>
-        </div>
-      </section>
-
-      <!-- Incidents -->
-      <section data-view="incidents" hidden>
-        <div class="page-head"><div><h1>Incidents</h1><p id="incidentNote"></p></div><div class="row"><button id="reportBtn2" class="primary" type="button">Report incident</button><button id="exportBtn" type="button">Export CSV</button></div></div>
-        <div class="filters">
-          <label>Status<select id="filterStatus"><option value="open">Open</option><option value="all">All</option><option value="new">New</option><option value="acknowledged">Acknowledged</option><option value="dispatched">Dispatched</option><option value="resolved">Resolved</option><option value="dismissed">Dismissed</option></select></label>
-          <label>Severity<select id="filterSeverity"><option value="">Any</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label>
-          <label>Site<select id="filterSite"></select></label>
-        </div>
-        <div class="panel scroll-x"><table id="incidentTable"><thead><tr><th>Reference</th><th>Incident</th><th>Severity</th><th>Site</th><th>Score</th><th>Status</th><th>Opened</th></tr></thead><tbody></tbody></table></div>
-      </section>
-
-      <!-- Map -->
-      <section data-view="map" hidden>
-        <div class="page-head"><div><h1>Map</h1><p id="mapNote"></p></div>
-          <div class="row"><button id="mapAll" type="button">Show all sites</button><button id="mapTraffic" type="button" aria-pressed="true">Traffic layer</button><button id="mapEdit" type="button" aria-pressed="false">Move pins</button></div></div>
-        <div class="map-layout"><div id="bigMap" class="map"></div><ul id="siteList" class="site-list"></ul></div>
-      </section>
-
-      <!-- Settings -->
-      <section data-view="settings" hidden>
-        <div class="page-head"><div><h1>Settings</h1><p>Camera and alert choices are saved on this device. Sites are shared with everyone.</p></div></div>
-        <div class="settings">
-          <section class="panel"><header><h2>Camera</h2></header><div class="fields">
-            <label>Source<select id="sourceSelect"></select></label>
-            <label>Resolution<select id="resolution"><option value="1280x720">720p, recommended</option><option value="1920x1080">1080p, sharper for distant riders</option><option value="640x480">VGA, for slow networks</option></select></label>
-            <label>Frame rate<select id="fps"><option value="15">15 fps</option><option value="24">24 fps</option><option value="30">30 fps</option></select></label>
-            <label class="check"><input id="shareLocation" type="checkbox"> Track this device's location while the camera is live</label>
-          </div></section>
-          <section class="panel"><header><h2>Detection</h2></header><div class="fields">
-            <label>Accuracy<select id="profile"><option value="fast">Fast: RF-DETR Nano</option><option value="balanced">Balanced: RF-DETR Small</option><option value="accurate">Accurate: RF-DETR Medium</option></select></label>
-            <label>Region<select id="region"><option value="ap">Asia Pacific</option><option value="us">United States</option><option value="eu">Europe</option></select></label>
-            <label>Session length<select id="timeout"><option value="3600">60 minutes</option><option value="600">10 minutes</option></select></label>
-            <label class="check"><input id="privacy" type="checkbox"> Blur people and vehicles in the picture</label>
-            <label class="check"><input id="plates" type="checkbox"> Read number plates in Traffic mode. Treat each reading as unverified</label>
-            <label class="check"><input id="custom" type="checkbox"> Use my own Roboflow workflow</label>
-            <div id="customFields" class="fields sub" hidden>
-              <label>Workspace<input id="cWorkspace" maxlength="100"></label><label>Workflow ID<input id="cWorkflow" maxlength="100"></label>
-              <label>Image input<input id="cInput" maxlength="100"></label><label>Video output<input id="cStream" maxlength="100"></label>
-              <label>Data outputs, comma separated<input id="cData" maxlength="300"></label>
-            </div>
-            <p class="hint">Changes apply the next time the camera starts.</p>
-          </div></section>
-          <section class="panel"><header><h2>Alert rules</h2></header><div id="rules" class="fields"></div></section>
-          <section class="panel"><header><h2>Agencies</h2></header><div id="agencies"></div></section>
-          <section class="panel span2"><header><h2>Sites</h2></header><div id="siteForms"></div></section>
-          <section class="panel"><header><h2>Saved sessions</h2></header><ol id="sessions" class="sessions"></ol></section>
-          <section class="panel"><header><div><h2>Raw inference data</h2><p id="rawCount">No frames yet</p></div></header><pre id="raw" tabindex="0"></pre></section>
-          <section class="panel"><header><h2>System</h2></header><dl id="system" class="system"></dl></section>
-        </div>
-      </section>
-    </main>
-    <footer>CivicLens by AgentiQ Technologies · Golaghat district, Assam</footer>
-  </div>
-
-  <dialog id="drawer" class="drawer" aria-labelledby="drawerTitle"></dialog>
-  <dialog id="reportDialog" class="modal" aria-labelledby="reportTitle">
-    <form id="reportForm" method="dialog">
-      <h2 id="reportTitle">Report an incident</h2>
-      <label>What happened<select id="reportType"></select></label>
-      <label>Site<select id="reportSite"></select></label>
-      <label>Severity<select id="reportSeverity"></select></label>
-      <label>Details<textarea id="reportText" rows="3" maxlength="400"></textarea></label>
-      <div class="row end"><button type="button" id="reportCancel">Cancel</button><button class="primary" type="submit">Open incident</button></div>
-    </form>
-  </dialog>
-  <p id="toast" class="toast" role="status" hidden></p>
+      <p class="hint">Changes apply the next time the camera starts.</p>
+     </div></section>
+     <section class="panel"><header><h2>Alert rules</h2></header><div id="rules" class="fields"></div></section>
+     <section class="panel"><header><h2>Agencies</h2></header><div id="agencies"></div></section>
+     <section class="panel span2"><header><h2>Sites</h2></header><div id="siteForms"></div></section>
+     <section class="panel"><header><h2>Saved sessions</h2></header><ol id="sessions" class="sessions"></ol><div id="sessionChart" class="chart"></div></section>
+     <section class="panel"><header><div><h2>Raw inference data</h2><p id="rawCount">No frames yet</p></div></header><pre id="raw" tabindex="0"></pre></section>
+     <section class="panel"><header><h2>API usage</h2><p>Calls from this control room to Roboflow, Gemini and OpenRouter.</p></header><div id="usage"></div></section>
+  <section class="panel"><header><h2>System</h2></header><dl id="system" class="system"></dl></section>
+    </div>
+   </section>
+  </main>
+  <footer>CivicLens by AgentiQ Technologies · Golaghat district, Assam</footer>
+ </div>
+ <dialog id="drawer" class="drawer" aria-labelledby="drawerTitle"></dialog>
+ <dialog id="reportDialog" class="modal" aria-labelledby="reportTitle">
+  <form id="reportForm" method="dialog">
+   <h2 id="reportTitle">Report an incident</h2>
+   <label>What happened<select id="reportType"></select></label>
+   <label>Site<select id="reportSite"></select></label>
+   <label>Severity<select id="reportSeverity"></select></label>
+   <label>Details<textarea id="reportText" rows="3" maxlength="400"></textarea></label>
+   <div class="row end"><button type="button" id="reportCancel">Cancel</button><button class="primary" type="submit">Open incident</button></div>
+  </form>
+ </dialog>
+ <aside id="chatPanel" class="chat-panel" hidden>
+ <header>
+ <div class="chat-who">
+  <span class="chat-orb" aria-hidden="true"></span>
+  <div><h2>CivicLens agent</h2><p id="chatStatus">Gemma · ready</p></div>
+ </div>
+ <button id="chatClose" class="icon-btn" type="button" aria-label="Close"></button>
+ </header>
+ <ol id="chatLog" class="chat-log" aria-live="polite"></ol>
+ <div id="chatChips" class="chat-chips">
+ <button type="button" data-ask="What incidents need attention?">Needs attention</button>
+ <button type="button" data-ask="Report a rider without a helmet at Dhansiri ghat">Report helmet</button>
+ <button type="button" data-ask="What does the Golaghat proposal detect?">Proposal brief</button>
+ </div>
+ <form id="chatReport" class="chat-report" hidden>
+ <p>Incident report · review and submit</p>
+ <label>What happened<select id="chatReportType"></select></label>
+ <label>Site<select id="chatReportSite"></select></label>
+ <label>Severity<select id="chatReportSeverity"></select></label>
+ <label>Details<textarea id="chatReportText" rows="3" maxlength="400"></textarea></label>
+ <div class="row end"><button type="button" id="chatReportCancel">Cancel</button><button class="primary" type="submit">Open incident</button></div>
+ </form>
+ <div id="chatProposals" class="chat-proposals" hidden></div>
+ <form id="chatForm" class="chat-composer">
+ <button id="chatMic" class="icon-btn" type="button" aria-pressed="false" aria-label="Talk to the agent"></button>
+ <label class="sr" for="chatInput">Message</label>
+ <textarea id="chatInput" rows="1" maxlength="2000" placeholder="Ask or report an incident"></textarea>
+ <button id="chatSend" class="primary icon-btn" type="submit" aria-label="Send"></button>
+ </form>
+ <p class="chat-hint">Enter sends. Shift+Enter adds a line. The microphone starts a voice conversation.</p>
+</aside>
+<p id="toast" class="toast" role="status" hidden></p>
 </body>
 </html>

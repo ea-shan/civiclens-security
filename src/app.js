@@ -7,17 +7,18 @@ import { classBars, trendChart } from "./lib/charts.js";
 import { $, ago, clock, dateTime, el, icon, percent, setText, toast } from "./lib/dom.js";
 import { LiveCamera, listCameras, still } from "./lib/live.js";
 import { SiteMap } from "./lib/map.js";
-import { Commentator } from "./lib/voice.js";
+import { Commentator, speakChatLine, stopChatVoice, unlockChatVoice } from "./lib/voice.js";
 import { closeIncident, incidentBadges, renderIncident, SEVERITY_ORDER } from "./incidents.js";
 
 const DEFAULTS = {
   site: "dhansiri", mode: "traffic", profile: "balanced", region: "ap", timeout: 3600, privacy: false, plates: false,
-  resolution: "1280x720", fps: 24, source: "", facing: "", shareLocation: true, sound: true, voice: false, lang: "en", turn: 0,
+  resolution: "1280x720", fps: 24, source: "", facing: "", shareLocation: true, sound: true, voice: true, lang: "en", turn: 0, voiceRev: 2,
   rules: DEFAULT_RULES,
   custom: { on: false, workspaceName: "", workflowId: "", imageInputName: "image", streamOutputNames: "output_image", dataOutputNames: "predictions" }
 };
 const saved = settings.read("prefs", {});
 const prefs = { ...DEFAULTS, ...saved, rules: { ...DEFAULT_RULES, ...saved.rules }, custom: { ...DEFAULTS.custom, ...saved.custom } };
+if (saved.voiceRev !== 2) { prefs.voice = true; prefs.voiceRev = 2; }
 const savePrefs = () => settings.write("prefs", prefs);
 
 const state = { user: null, sites: [], incidents: [], nodes: new Map(), agencies: [], incidentTypes: {}, capabilities: {}, rtspSites: [], maps: {} };
@@ -27,7 +28,7 @@ const canOperate = () => state.user?.role !== "viewer";
 
 // ---- This device's camera run
 const run = {
-  site: null, session: null, view: null, errors: [], frames: 0, startedAt: 0, firstFrameAt: 0, fps: 0, rtt: null, dirty: false,
+  site: null, session: null, view: null, errors: [], frames: 0, startedAt: 0, firstFrameAt: 0, fps: 0, rtt: null, dirty: false, picture: null,
   position: null, trail: [], watch: null, ignored: new Set(), speech: {}, lines: [], models: [], payload: null, mode: "traffic", lastReport: 0
 };
 const history = new Map();
@@ -57,6 +58,21 @@ const camera = new LiveCamera({
     run.fps = message?.video_metadata?.measured_fps || run.fps;
     run.payload = payload;
     readFrame(payload);
+    if (run.frames === 1) {
+      run.status = "Live";
+      $("stage").dataset.state = "live";
+      setText($("liveStatus"), "Live");
+      if (run.picture) {
+        $("video").srcObject = run.picture;
+        $("video").play().catch(() => {});
+      }
+      paintStage();
+    }
+  },
+  onPreview(stream) {
+    $("video").srcObject = stream;
+    $("video").play().catch(() => {});
+    paintStage();
   },
   onState(next, text) {
     $("stage").dataset.state = next;
@@ -76,6 +92,15 @@ function readFrame(payload) {
   run.view = view;
   run.dirty = true;
   addHistory(run.site, view.metrics);
+  if (run.session) {
+    const helmetOn = view.detections.filter((item) => item.name === "rider with a helmet").length;
+    const helmetOff = view.detections.filter((item) => item.name === "rider without a helmet").length;
+    const last = run.session.samples.at(-1);
+    if (!last || Date.now() - last.at > 2000) {
+      record(run.session, "samples", { at: Date.now(), density: view.metrics.density, risk: view.metrics.risk, vehicles: view.metrics.vehicles, people: view.metrics.people, helmetOn, helmetOff });
+      run.sessionDirty = true;
+    }
+  }
   view.alerts.forEach(raiseAlert);
   const brief = describeInference(
     { found: view.detections.map(({ name, ...rest }) => ({ class: name, ...rest })), text: readText(payload) },
@@ -140,7 +165,7 @@ async function start() {
   }
   const here = site();
   Object.assign(run, {
-    site: here.id, mode: prefs.mode, frames: 0, firstFrameAt: 0, startedAt: Date.now(), fps: 0, rtt: null, view: null, errors: [], payload: null,
+    site: here.id, mode: prefs.mode, frames: 0, firstFrameAt: 0, startedAt: Date.now(), fps: 0, rtt: null, view: null, errors: [], payload: null, picture: null,
     speech: {}, lines: [], ignored: new Set(), trail: [], position: null, lastReport: 0, session: newSession(here.name, prefs.lang)
   });
   engine = new SceneEngine({ capacity: here.capacity, crowdLimit: here.crowdLimit, rules: prefs.rules });
@@ -148,6 +173,7 @@ async function start() {
   voice.announced = false;
   paintStage();
   watchPosition();
+  api("/turn-config").catch(() => {});
   const [width, height] = prefs.resolution.split("x").map(Number);
   const [picture] = await Promise.all([
     camera.start({ request, camera: { width, height, fps: prefs.fps, deviceId: prefs.source === "fixed" ? "" : prefs.source, facing: prefs.facing } }),
@@ -155,9 +181,12 @@ async function start() {
       : api(`/workflow?mode=${prefs.mode}&profile=${prefs.profile}&plates=${prefs.plates ? 1 : 0}`).then((reply) => { run.models = reply.models; }).catch(() => {})
   ]);
   if (!picture) return;
-  $("video").srcObject = picture;
-  await $("video").play().catch(() => {});
-  saveSession(run.session);
+  run.picture = picture;
+  if (run.firstFrameAt) {
+    $("video").srcObject = picture;
+    await $("video").play().catch(() => {});
+  }
+  persistSession(run.session);
   sendTelemetry();
   paintAll();
   // Labels are hidden until the camera has been allowed once.
@@ -172,10 +201,10 @@ function endRun() {
   if (run.watch !== null) navigator.geolocation.clearWatch(run.watch);
   if (run.session && run.firstFrameAt) {
     run.session.endedAt = new Date().toISOString();
-    saveSession(run.session);
+    persistSession(run.session);
   }
   if (run.telemetry) api(`/sites/${ended}/telemetry`, { method: "POST", body: { ended: true } }).catch(() => {});
-  Object.assign(run, { site: null, session: null, view: null, watch: null, position: null, payload: null, telemetry: false, trail: [] });
+  Object.assign(run, { site: null, session: null, view: null, watch: null, position: null, payload: null, picture: null, telemetry: false, trail: [] });
   $("video").srcObject = null;
   voice.stop();
   paintAll();
@@ -210,7 +239,12 @@ async function sendTelemetry() {
   const id = run.site;
   const metrics = run.view?.metrics || {};
   try {
-    await api(`/sites/${id}/telemetry`, { method: "POST", body: { position: phonePosition(), metrics: { ...metrics, fps: run.fps } } });
+    const detections = {};
+    for (const item of run.view?.detections || []) detections[item.name] = (detections[item.name] || 0) + 1;
+    await api(`/sites/${id}/telemetry`, { method: "POST", body: {
+      position: phonePosition(), metrics: { ...metrics, fps: run.fps }, detections,
+      helmet: { on: detections["rider with a helmet"] || 0, off: detections["rider without a helmet"] || 0 }
+    } });
     run.telemetry = true;
     if (beat++ % 2 === 0) {
       const picture = await still($("video"), 480, 0.6);
@@ -247,22 +281,77 @@ function paintMetrics() {
   );
 }
 
+const LOAD_HINT = {
+  "Road users": "People, cars, bikes and other road users.",
+  "People and objects": "People and everyday objects in view.",
+  "Helmet and plate": "Riders with a helmet and riders without one.",
+  "E-rickshaw": "E-rickshaws on the road.",
+  "Auto rickshaw": "Auto rickshaws on the road.",
+  "Triple riding": "More than two people on one two-wheeler.",
+  "Text reader": "Signs and other text in the picture.",
+  "Plate reader": "Number plates on vehicles.",
+  "Custom workflow": "The custom workflow selected in Settings."
+};
+function loadStep(status) {
+  if (run.firstFrameAt) return "frame";
+  if (/first annotated frame/i.test(status)) return "frame";
+  if (/Loading the detection models/i.test(status)) return "models";
+  if (/Starting the detection models|Connecting/i.test(status)) return "link";
+  return "camera";
+}
+function paintLoader() {
+  const box = $("stageLoad");
+  if (!box) return;
+  const local = run.site === prefs.site;
+  const loading = Boolean(local && run.site && !run.firstFrameAt);
+  box.hidden = !loading;
+  if (!loading) return;
+  const status = run.status || $("liveStatus").textContent || "Starting detection";
+  const step = loadStep(status);
+  const order = ["camera", "link", "models", "frame"];
+  const at = order.indexOf(step);
+  setText($("loadTitle"), status);
+  setText($("loadTime"), `${Math.max(0, Math.round((Date.now() - (run.startedAt || Date.now())) / 1000))} s`);
+  const pct = run.firstFrameAt ? 100 : [18, 40, 68, 88][Math.max(0, at)];
+  $("loadBar").setAttribute("aria-valuenow", String(pct));
+  $("loadBar").firstElementChild.style.width = `${pct}%`;
+  for (const item of $("loadSteps").children) {
+    const index = order.indexOf(item.dataset.step);
+    item.dataset.state = index < at ? "done" : index === at ? "now" : "wait";
+    if (index === at) item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+  }
+  const models = $("loadModels");
+  const list = run.models || [];
+  if (models.childElementCount !== list.length) {
+    models.replaceChildren(...list.map((item) => el("button", {
+      type: "button",
+      "aria-pressed": "false",
+      onclick: (click) => {
+        setText($("loadHint"), LOAD_HINT[item.label] || `${item.label} is loading.`);
+        for (const button of models.children) button.setAttribute("aria-pressed", String(button === click.currentTarget));
+      }
+    }, item.label)));
+  }
+}
 function paintStage() {
   const local = run.site === prefs.site;
   const live = local && camera.active;
-  const busy = Boolean(run.site) && !camera.active;
+  const preview = local && Boolean(camera.preview);
+  const busy = Boolean(run.site) && !run.firstFrameAt;
   const node = state.nodes.get(prefs.site);
   const remote = !local && node;
   const here = site();
-  $("video").hidden = !live;
+  $("video").hidden = !(live || preview);
   $("remote").hidden = !remote || !node.hasFrame;
   if (!remote) $("remote").removeAttribute("src");
-  $("stageLive").hidden = !(live || remote);
+  $("stageLive").hidden = !(Boolean(run.firstFrameAt) && live || remote);
   setText($("stageSite"), here.name);
   $("stageFps").hidden = !(live && run.fps);
   setText($("stageFps"), `${Math.round(run.fps)} fps`);
+  paintLoader();
   const empty = $("stageEmpty");
-  empty.hidden = Boolean(live || (remote && node.hasFrame));
+  empty.hidden = Boolean(live || preview || (remote && node.hasFrame) || (local && busy));
   if (!empty.hidden) {
     const [title, text] = local && busy ? [$("liveStatus").textContent, "The first frames take a few seconds while the models load."]
       : run.site ? [`${here.name} has no live camera`, `This device is running ${site(run.site).name}.`]
@@ -492,11 +581,21 @@ function mergeSite(next) {
   paintMap();
 }
 
-function paintSessions() {
-  const list = loadSessions();
+function persistSession(session) {
+  saveSession(session);
+  api("/sessions", { method: "POST", body: session }).catch(() => {});
+}
+async function paintSessions() {
+  let list = loadSessions();
+  try {
+    const reply = await api("/sessions");
+    if (Array.isArray(reply.sessions) && reply.sessions.length) list = reply.sessions;
+  } catch { /* keep the copy on this device */ }
   $("sessions").replaceChildren(...(list.length ? list.slice(0, 10).map((item) => el("li", {},
-    el("span", {}, `${dateTime(item.startedAt)} · ${item.place} · ${item.transcript.length} lines · ${item.wrong.length} marked`),
-    el("button", { type: "button", onclick: () => download(`civiclens-${item.id}.json`, JSON.stringify(item, null, 2), "application/json") }, "Download"))) : [el("li", { class: "empty" }, "Each camera run is saved on this device.")]));
+    el("span", {}, `${dateTime(item.startedAt)} · ${item.place} · ${item.transcript.length} lines · ${item.samples?.length || 0} samples · ${item.wrong.length} marked`),
+    el("button", { type: "button", onclick: () => download(`civiclens-${item.id}.json`, JSON.stringify(item, null, 2), "application/json") }, "Download"))) : [el("li", { class: "empty" }, "Each camera run is saved for this signed-in user.")]));
+  const latest = list[0];
+  if ($("sessionChart")) trendChart($("sessionChart"), (latest?.samples || []).map((item) => ({ at: item.at, density: item.density, risk: item.risk })), 60 * 60000);
 }
 function download(name, text, type) {
   const link = el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
@@ -710,7 +809,7 @@ function setupSettings() {
     el("dt", {}, "Detection"), yes(state.capabilities.inference, "Roboflow key set", "Needs ROBOFLOW_API_KEY"),
     el("dt", {}, "Scene check and voice"), yes(state.capabilities.gemini, "Gemini key set", "Needs GEMINI_API_KEY"),
     el("dt", {}, "Map"), yes(Boolean(state.maps.key), "Google Maps key set", "OpenStreetMap, no Google key"),
-    el("dt", {}, "Storage"), yes(state.storage.durable, "Saved to disk", "Memory only, lost on restart"),
+    el("dt", {}, "Storage"), yes(state.storage.durable, state.storage.database === "postgresql" ? "Saved to PostgreSQL" : "Saved to disk", "Memory only, lost on restart"),
     el("dt", {}, "Dispatch"), yes(state.dispatchLive, "Live", "Log only"),
     el("dt", {}, "Vision model"), el("dd", {}, el("code", {}, state.capabilities.visionModel)));
 }
@@ -757,7 +856,7 @@ function route() {
     spot.append(map.box);
     requestAnimationFrame(() => { map.resize(); map.showAll(); });
   }
-  if (name === "settings") paintSessions();
+  if (name === "settings") { paintSessions(); paintUsage(); }
   paintAll();
   window.scrollTo(0, 0);
 }
@@ -784,6 +883,11 @@ function listen() {
     setText($("link"), "Reconnecting");
     // A stream that ends because the session ended would otherwise retry forever.
     if (events.readyState === EventSource.CLOSED) setTimeout(() => api("/session").then(({ user }) => (user ? listen() : location.reload())).catch(() => listen()), 3000);
+  });
+  events.addEventListener("notice", (event) => {
+    const notice = JSON.parse(event.data);
+    toast(notice.text || "The CivicLens agent sent a notice");
+    if (notice.proposal) showProposal(notice.proposal);
   });
   events.addEventListener("incident", (event) => {
     const incident = JSON.parse(event.data);
@@ -821,9 +925,12 @@ function open() {
   const siteOptions = () => state.sites.map((item) => el("option", { value: item.id }, item.name));
   $("siteSelect").replaceChildren(...siteOptions());
   $("reportSite").replaceChildren(...siteOptions());
+  $("chatReportSite").replaceChildren(...siteOptions());
   $("filterSite").replaceChildren(el("option", { value: "" }, "All sites"), ...siteOptions());
   $("reportType").replaceChildren(...Object.entries(state.incidentTypes).map(([id, type]) => el("option", { value: id }, type.title)));
+  $("chatReportType").replaceChildren(...Object.entries(state.incidentTypes).map(([id, type]) => el("option", { value: id }, type.title)));
   $("reportSeverity").replaceChildren(...SEVERITY_ORDER.map((item) => el("option", { value: item }, item[0].toUpperCase() + item.slice(1))));
+  $("chatReportSeverity").replaceChildren(...SEVERITY_ORDER.map((item) => el("option", { value: item }, item[0].toUpperCase() + item.slice(1))));
   const warnings = [
     !state.capabilities.inference && "Detection is off until ROBOFLOW_API_KEY is set on the server.",
     !state.storage.durable && "Incidents are in memory only and will be lost on restart. Check DATA_DIR."
@@ -836,6 +943,8 @@ function open() {
   voice.describe();
   $("mapEdit").hidden = state.user.role !== "admin";
   setupSettings();
+  setupChat();
+  showAgentAlert();
   fillSources();
   paintVoice();
   listen();
@@ -844,13 +953,14 @@ function open() {
   tick();
   every(1000, tick);
   every(400, () => {
+    if (run.site && !run.firstFrameAt) paintLoader();
     if (!run.dirty || document.hidden) return;
     run.dirty = false;
     if (viewName() === "operations") paintLive();
   });
   every(2000, () => { sendTelemetry(); if (viewName() === "operations") paintWall(); });
   every(5000, async () => {
-    if (run.sessionDirty && run.session) saveSession(run.session), run.sessionDirty = false;
+    if (run.sessionDirty && run.session) persistSession(run.session), run.sessionDirty = false;
     if (camera.active) run.rtt = await camera.roundTrip();
     if (viewName() === "settings" && run.payload) {
       setText($("rawCount"), `${run.frames} frames this session. Latest:`);
@@ -973,6 +1083,210 @@ $("langSelect").addEventListener("change", (event) => {
 window.addEventListener("hashchange", () => { if (!$("shell").hidden) route(); });
 window.addEventListener("pagehide", () => { camera.stop(false); });
 window.addEventListener("resize", () => { if (!$("shell").hidden && viewName() === "operations") paintLive(); });
+
+const chatHistory = [];
+const Hear = window.SpeechRecognition || window.webkitSpeechRecognition;
+let chatBound = false;
+let chatTalk = false;
+let chatBusy = false;
+let chatHear = null;
+const chatLang = () => ({ en: "en-IN", hi: "hi-IN", as: "as-IN" }[prefs.lang] || "en-IN");
+function setChatState(state, label) {
+  $("chatPanel").dataset.state = state;
+  setText($("chatStatus"), label);
+}
+function showProposal(proposal) {
+  const box = $("chatProposals");
+  if (!box || !proposal) return;
+  box.hidden = false;
+  box.replaceChildren(el("p", {}, `Approve ${proposal.action} for ${proposal.ref}?`),
+    el("div", { class: "row" },
+      el("button", { type: "button", class: "primary", onclick: () => decideProposal(proposal.id, "approve") }, "Approve"),
+      el("button", { type: "button", onclick: () => decideProposal(proposal.id, "reject") }, "Reject")));
+}
+async function decideProposal(id, decision) {
+  try {
+    await api(`/chat/proposals/${id}/${decision}`, { method: "POST", body: {} });
+    $("chatProposals").hidden = true;
+    toast(decision === "approve" ? "Approved" : "Rejected");
+    refresh().then(paintAll).catch(() => {});
+  } catch (error) { toast(error.message, "error"); }
+}
+function paintChat(typing = false) {
+  const rows = chatHistory.length
+    ? chatHistory.map((item) => el("li", { data: { role: item.role } }, item.content))
+    : [el("li", { class: "empty" }, "Ask about incidents, camera times, the Golaghat proposal, or say “report a helmet at Dhansiri ghat”.")];
+  if (typing) rows.push(el("li", { class: "typing" }, "Gemma is checking the control room…"));
+  $("chatLog").replaceChildren(...rows);
+  $("chatLog").scrollTop = $("chatLog").scrollHeight;
+}
+function fillChatReport(draft) {
+  if (!draft?.type) return;
+  $("chatReportType").value = draft.type;
+  if (draft.siteId) $("chatReportSite").value = draft.siteId;
+  $("chatReportSeverity").value = draft.severity || state.incidentTypes[draft.type]?.severity || "medium";
+  $("chatReportText").value = draft.evidence || "";
+  $("chatReport").hidden = false;
+}
+function speakChat(text) {
+  if (!chatTalk || !text) return Promise.resolve();
+  voice.stop();
+  return speakChatLine(text, { lang: prefs.lang, gemini: voice.gemini });
+}
+function stopHear() {
+  chatHear?.stop();
+  chatHear = null;
+}
+function startHear() {
+  if (!Hear) {
+    toast("This browser cannot hear voice commands", "error");
+    chatTalk = false;
+    $("chatMic").setAttribute("aria-pressed", "false");
+    setChatState("ready", "Gemma · ready");
+    return;
+  }
+  stopHear();
+  chatHear = new Hear();
+  chatHear.lang = chatLang();
+  chatHear.interimResults = true;
+  chatHear.onresult = (event) => {
+    const said = [...event.results].map((item) => item[0].transcript).join(" ").trim();
+    $("chatInput").value = said;
+    if (event.results[event.results.length - 1].isFinal && said) $("chatForm").requestSubmit();
+  };
+  chatHear.onerror = () => {};
+  chatHear.onend = () => {
+    if (chatTalk && !chatBusy && !$("chatPanel").hidden) startHear();
+  };
+  try { chatHear.start(); } catch { /* already started */ }
+  $("chatMic").setAttribute("aria-pressed", "true");
+  setChatState("listen", "Gemma · listening");
+}
+async function sendChat(text) {
+  if (!text || chatBusy) return;
+  chatBusy = true;
+  stopHear();
+  chatHistory.push({ role: "user", content: text });
+  $("chatInput").value = "";
+  setChatState("wait", "Gemma · thinking");
+  paintChat(true);
+  try {
+    const reply = await api("/chat", { method: "POST", body: { messages: chatHistory } });
+    chatHistory.push({ role: "assistant", content: reply.reply });
+    paintChat();
+    if (reply.proposals?.[0]) showProposal(reply.proposals[0]);
+    if (reply.draft) fillChatReport(reply.draft);
+    await speakChat(reply.reply);
+  } catch (error) {
+    chatHistory.push({ role: "assistant", content: error.message });
+    paintChat();
+  }
+  chatBusy = false;
+  if (chatTalk) startHear();
+  else setChatState("ready", "Gemma · ready");
+}
+
+function showAgentAlert() {
+  const box = $("agentAlert");
+  if (!box || sessionStorage.getItem("civiclens.agentAlert") === "1") return;
+  box.hidden = false;
+  $("agentAlertOpen").onclick = () => {
+    box.hidden = true;
+    sessionStorage.setItem("civiclens.agentAlert", "1");
+    $("chatPanel").hidden = false;
+    $("chatBtn").setAttribute("aria-pressed", "true");
+    $("chatInput").focus();
+  };
+  $("agentAlertClose").onclick = () => {
+    box.hidden = true;
+    sessionStorage.setItem("civiclens.agentAlert", "1");
+  };
+}
+async function paintUsage() {
+  const box = $("usage");
+  if (!box) return;
+  try {
+    const data = await api("/usage");
+    const names = { roboflow: "Roboflow", gemini: "Gemini", openrouter: "OpenRouter" };
+    const cards = Object.entries(names).map(([id, label]) => {
+      const item = data.providers?.[id] || { calls: 0, ok: 0, failed: 0 };
+      return el("article", {}, el("b", {}, label), el("span", {}, `${item.calls} calls · ${item.ok} ok · ${item.failed} failed`));
+    });
+    box.replaceChildren(el("div", { class: "usage-grid" }, cards.length ? cards : el("p", { class: "empty" }, "No API calls recorded yet.")));
+  } catch (error) {
+    box.replaceChildren(el("p", { class: "empty" }, error.message));
+  }
+}
+
+function setupChat() {
+  if (chatBound) return;
+  chatBound = true;
+  $("chatMic").replaceChildren(icon("mic"));
+  $("chatClose").replaceChildren(icon("close"));
+  $("chatSend").replaceChildren(icon("send"));
+  $("agentAlertClose")?.replaceChildren(icon("close"));
+  $("chatBtn").addEventListener("click", () => {
+    const open = $("chatPanel").hidden;
+    $("chatPanel").hidden = !open;
+    $("chatBtn").setAttribute("aria-pressed", String(open));
+    if (open) $("chatInput").focus();
+    else { chatTalk = false; stopHear(); stopChatVoice(); }
+  });
+  $("chatClose").addEventListener("click", () => {
+    $("chatPanel").hidden = true;
+    $("chatBtn").setAttribute("aria-pressed", "false");
+    chatTalk = false;
+    stopHear();
+    stopChatVoice();
+    $("chatMic").setAttribute("aria-pressed", "false");
+  });
+  $("chatMic").addEventListener("click", () => {
+    chatTalk = !chatTalk;
+    if (chatTalk) { unlockChatVoice(); startHear(); }
+    else {
+      stopHear();
+      stopChatVoice();
+      $("chatMic").setAttribute("aria-pressed", "false");
+      setChatState("ready", "Gemma · ready");
+    }
+  });
+  $("chatInput").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      $("chatForm").requestSubmit();
+    }
+  });
+  $("chatChips").addEventListener("click", (event) => {
+    const ask = event.target.closest("button")?.dataset.ask;
+    if (ask) sendChat(ask);
+  });
+  $("chatForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendChat($("chatInput").value.trim());
+  });
+  $("chatReportType").addEventListener("change", (event) => {
+    $("chatReportSeverity").value = state.incidentTypes[event.target.value].severity;
+  });
+  $("chatReportCancel").addEventListener("click", () => { $("chatReport").hidden = true; });
+  $("chatReport").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      const { incident } = await api("/incidents", { method: "POST", body: {
+        type: $("chatReportType").value,
+        siteId: $("chatReportSite").value,
+        severity: $("chatReportSeverity").value,
+        evidence: $("chatReportText").value,
+        source: "operator"
+      } });
+      $("chatReport").hidden = true;
+      mergeIncident(state.incidents.find((item) => item.id === incident.id) || incident);
+      showIncident(incident.id);
+      toast(`Opened ${incident.ref || "incident"}`);
+    } catch (error) { toast(error.message, "error"); }
+  });
+  paintChat();
+}
+
 
 applyTheme(settings.read("theme", "light"));
 paintSound();

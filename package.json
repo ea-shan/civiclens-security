@@ -7,7 +7,7 @@
     "dev": "node server.js",
     "build": "vite build",
     "start": "NODE_ENV=production node server.js",
-    "test": "node src/briefing.js && node src/sessions.js && node --test test/*.test.js",
+    "test": "node src/briefing.js && node src/sessions.js && node src/lib/voice.js && node server/agent.js && node server/usage.js && node server/db.js && node --test test/*.test.js",
     "add-user": "node scripts/add-user.js"
   },
   "keywords": [
@@ -25,7 +25,8 @@
     "@roboflow/inference-sdk": "^0.4.0",
     "express": "^5.3.0",
     "helmet": "^9.0.0",
-    "leaflet": "^1.9.4"
+    "leaflet": "^1.9.4",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "vite": "^8.4.6"

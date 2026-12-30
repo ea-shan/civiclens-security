@@ -6,11 +6,15 @@ import { InferenceHTTPClient } from '@roboflow/inference-sdk';
 import { ACK_SECONDS, INCIDENT_TYPES } from './agencies.js';
 import { createAuth } from './auth.js';
 import { dispatchIncident } from './dispatch.js';
+import { cleanDraft, createAgent } from './agent.js';
 import { createGemini, VOICE_LANGUAGES } from './gemini.js';
 import { createIncidents } from './incidents.js';
 import { createLimit } from './limits.js';
 import { DEFAULT_SITES, isCoordinate, siteChange } from './sites.js';
+import { cleanSession, createSessions, nearestSample } from './sessions.js';
 import { openDocument } from './store.js';
+import { saveChat, saveProposal } from './db.js';
+import { createUsage } from './usage.js';
 import { BadRequest, PROFILES, sessionPlan, workflowSummary } from './workflow.js';
 
 const NODE_TTL_MS = 15000;
@@ -61,15 +65,50 @@ function sameOrigin(req, res, next) {
   next();
 }
 
-export function createApp(config, { roboflow, gemini = createGemini(config), fetcher } = {}) {
+export function createApp(config, { roboflow, gemini = createGemini(config), fetcher, store } = {}) {
   const app = express();
   const auth = createAuth(config);
   const streams = new Set();
   const nodes = new Map();
   const snapshotDir = path.join(config.dataDir, 'snapshots');
-  const siteDoc = openDocument(config.dataDir, 'sites', DEFAULT_SITES);
-  const incidentDoc = openDocument(config.dataDir, 'incidents', []);
+  const siteDoc = store?.sites || openDocument(config.dataDir, 'sites', DEFAULT_SITES);
+  const incidentDoc = store?.incidents || openDocument(config.dataDir, 'incidents', []);
+  const sessionDoc = store?.sessions || openDocument(config.dataDir, 'sessions', []);
+  const inferDoc = store?.inferences || openDocument(config.dataDir, 'inferences', []);
+  const usageDoc = store?.usage || openDocument(config.dataDir, 'usage', []);
+  const sessions = createSessions(sessionDoc);
+  const snaps = inferDoc.value;
+  const usage = createUsage(usageDoc);
+  const proposals = new Map((store?.proposals || []).map((item) => [item.id, item]));
+  const agent = createAgent(config, fetcher);
   const sites = () => siteDoc.value;
+  let turnAt = 0;
+  let turnIce = null;
+  let turnWait = null;
+  const turnClient = () => {
+    if (roboflow) return roboflow;
+    if (!config.roboflowKey) return null;
+    return InferenceHTTPClient.init({ apiKey: config.roboflowKey, serverUrl: config.roboflowUrl });
+  };
+  const cachedTurn = async () => {
+    if (turnIce && Date.now() - turnAt < 600000) return turnIce;
+    if (!turnWait) {
+      turnWait = (async () => {
+        const client = turnClient();
+        if (!client?.fetchTurnConfig) return turnIce || [];
+        try {
+          const ice = (await client.fetchTurnConfig()) || [];
+          turnIce = ice;
+          turnAt = Date.now();
+          return ice;
+        } catch {
+          return turnIce || [];
+        }
+      })().finally(() => { turnWait = null; });
+    }
+    return turnWait;
+  };
+  if (config.roboflowKey || roboflow?.fetchTurnConfig) cachedTurn().catch(() => {});
 
   const broadcast = (event, data) => {
     const chunk = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -82,6 +121,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     stream: createLimit(12, 10 * 60000, 'Too many camera starts. Try again in a few minutes.'),
     voice: createLimit(30, 60000, 'Voice limit reached. Try again in a minute.'),
     assess: createLimit(6, 60000, 'Scene check limit reached. Try again in a minute.'),
+    chat: createLimit(20, 60000, 'Chat limit reached. Try again in a minute.'),
     write: createLimit(240, 60000, 'Too many requests. Slow down for a minute.')
   };
 
@@ -100,7 +140,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
 
   // ---- Open to everyone
   app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', apiKeyConfigured: Boolean(config.roboflowKey), geminiConfigured: Boolean(config.geminiKey), loginConfigured: auth.configured });
+    res.json({ status: 'ok', apiKeyConfigured: Boolean(config.roboflowKey), geminiConfigured: Boolean(config.geminiKey), loginConfigured: auth.configured, database: store ? 'postgresql' : 'json' });
   });
   app.get('/api/session', (req, res) => {
     res.json({ user: req.user || null, loginConfigured: auth.configured, local: Boolean(auth.localUser) });
@@ -133,9 +173,9 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       dispatchLive: config.dispatchLive,
       profiles: PROFILES,
       rtspSites: Object.keys(config.rtsp),
-      capabilities: { inference: Boolean(config.roboflowKey), gemini: Boolean(config.geminiKey), visionModel: config.geminiVision },
+      capabilities: { inference: Boolean(config.roboflowKey), gemini: Boolean(config.geminiKey), visionModel: config.geminiVision, agent: Boolean(config.openrouterKey) },
       maps: { key: config.mapsKey, mapId: config.mapsId },
-      storage: { durable: incidentDoc.durable, retentionDays: config.retentionDays }
+      storage: { durable: incidentDoc.durable, retentionDays: config.retentionDays, database: store ? 'postgresql' : 'json' }
     });
   });
 
@@ -164,14 +204,16 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       const rtspUrl = request.rtspSite ? config.rtsp[request.rtspSite] : undefined;
       if (request.rtspSite && !rtspUrl) return res.status(404).json({ error: 'That site has no fixed camera set up' });
       const client = roboflow || InferenceHTTPClient.init({ apiKey: config.roboflowKey, serverUrl: config.roboflowUrl });
-      const iceServers = roboflow ? undefined : await client.fetchTurnConfig().catch(() => null);
+      const iceServers = roboflow && !roboflow.fetchTurnConfig ? undefined : await cachedTurn();
       const answer = await client.initializeWebrtcWorker({
         offer: { sdp: offer.sdp, type: offer.type },
         ...workflow,
         config: { ...plan, ...(rtspUrl ? { rtspUrl } : {}), ...(iceServers ? { iceServers } : {}) }
       });
+      usage.record({ provider: 'roboflow', action: 'stream', user: req.user.name, ok: true });
       res.json(answer);
     } catch (error) {
+      usage.record({ provider: 'roboflow', action: 'stream', user: req.user.name, ok: false });
       if (error instanceof BadRequest) return res.status(400).json({ error: error.message });
       // Upstream errors can carry the key or the camera address. Log them, never return them.
       const safe = String(error?.message || error).replaceAll(config.roboflowKey || '\0', '[key]').replace(/rtsps?:\/\/\S+/gi, '[camera]');
@@ -185,13 +227,8 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
   });
 
   app.get('/api/turn-config', auth.need('operator'), async (req, res) => {
-    if (!config.roboflowKey) return res.json({ iceServers: [] });
-    try {
-      const client = InferenceHTTPClient.init({ apiKey: config.roboflowKey, serverUrl: config.roboflowUrl });
-      res.json({ iceServers: (await client.fetchTurnConfig()) || [] });
-    } catch {
-      res.json({ iceServers: [] });
-    }
+    if (!config.roboflowKey && !roboflow?.fetchTurnConfig) return res.json({ iceServers: [] });
+    res.json({ iceServers: await cachedTurn() });
   });
 
   app.get('/api/workflow', viewer, (req, res) => {
@@ -217,6 +254,12 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     const position = isCoordinate(body.position?.lat, body.position?.lng)
       ? { lat: body.position.lat, lng: body.position.lng, accuracyM: number(body.position.accuracyM, 1e6) } : null;
     const previous = nodes.get(req.site.id);
+    const detections = {};
+    if (body.detections && typeof body.detections === 'object') {
+      for (const [name, count] of Object.entries(body.detections).slice(0, 40)) {
+        if (typeof name === 'string' && name.length <= 80) detections[name] = number(Number(count), 500);
+      }
+    }
     const node = {
       siteId: req.site.id,
       by: req.user.name,
@@ -230,9 +273,14 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
         confidence: number(body.metrics?.confidence, 1),
         fps: number(body.metrics?.fps, 120)
       },
+      detections,
+      helmet: { on: number(body.helmet?.on, 100), off: number(body.helmet?.off, 100) },
       frame: previous?.frame
     };
     nodes.set(req.site.id, node);
+    snaps.push({ at: node.at, siteId: node.siteId, by: node.by, metrics: node.metrics, detections, helmet: node.helmet });
+    if (snaps.length > 400) snaps.shift();
+    inferDoc.save(snaps);
     const { frame, ...open } = node;
     broadcast('node', { ...open, hasFrame: Boolean(frame) });
     res.json({ ok: true });
@@ -302,8 +350,11 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     if (!config.geminiKey) return res.status(503).json({ error: 'GEMINI_API_KEY is not set on the server' });
     if (!isJpeg(req.body)) return res.status(400).json({ error: 'Send a JPEG picture' });
     try {
-      res.json(await gemini.assess(req.body));
+      const result = await gemini.assess(req.body);
+      usage.record({ provider: 'gemini', action: 'assess', user: req.user.name, ok: true });
+      res.json(result);
     } catch (error) {
+      usage.record({ provider: 'gemini', action: 'assess', user: req.user.name, ok: false });
       console.error('[Gemini] Scene check failed:', error.message);
       res.status(502).json({ error: 'The scene check did not finish. Try again.' });
     }
@@ -317,11 +368,149 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     const line = text.trim();
     try {
       const audio = await gemini.speak(line, lang);
+      usage.record({ provider: 'gemini', action: 'voice', user: req.user.name, ok: true });
       res.json({ line, audio: audio.data, mimeType: audio.mimeType });
     } catch (error) {
+      usage.record({ provider: 'gemini', action: 'voice', user: req.user.name, ok: false });
       console.error('[Gemini] Voice failed:', error.message);
-      res.status(502).json({ error: 'The voice service is unavailable' });
+      const billing = /prepayment|credits|billing|402/i.test(error.message);
+      res.status(502).json({ error: billing ? 'Gemini voice credits are depleted. Add billing in AI Studio. The browser voice will try next.' : 'The voice service is unavailable' });
     }
+  });
+
+  app.get('/api/sessions', viewer, (req, res) => {
+    res.json({ sessions: sessions.list(req.user.name, req.user.role === 'admin') });
+  });
+  app.post('/api/sessions', ...operator, json, (req, res) => {
+    const session = cleanSession(req.body, req.user.name);
+    if (!session) return res.status(400).json({ error: 'Need a camera session with an id and start time' });
+    res.json({ session: sessions.save(session) });
+  });
+  app.get('/api/inferences', viewer, (req, res) => {
+    const siteId = typeof req.query.site === 'string' ? req.query.site : '';
+    const rows = snaps.filter((item) => !siteId || item.siteId === siteId).slice(-80);
+    res.json({ inferences: rows });
+  });
+  app.get('/api/usage', viewer, (req, res) => {
+    res.json(usage.summary());
+  });
+
+  const runTool = async (name, args, user) => {
+    if (name === 'list_incidents') {
+      const status = typeof args.status === 'string' ? args.status : '';
+      const limit = Math.min(30, Math.max(1, Number(args.limit) || 10));
+      return incidents.list().filter((item) => !status || item.status === status).slice(0, limit)
+        .map(({ id, ref, title, severity, siteName, status: state, createdAt, lastSeenAt, evidence }) => ({ id, ref, title, severity, siteName, status: state, createdAt, lastSeenAt, evidence }));
+    }
+    if (name === 'latest_inferences') {
+      const siteId = typeof args.siteId === 'string' ? args.siteId : '';
+      const limit = Math.min(20, Math.max(1, Number(args.limit) || 8));
+      return snaps.filter((item) => !siteId || item.siteId === siteId).slice(-limit);
+    }
+    if (name === 'camera_at') {
+      const when = Date.parse(args.at);
+      if (!Number.isFinite(when)) return { error: 'Need a timestamp' };
+      const siteId = typeof args.siteId === 'string' ? args.siteId : '';
+      const pool = snaps.filter((item) => !siteId || item.siteId === siteId);
+      if (pool.length) return pool.reduce((best, item) => (Math.abs(item.at - when) < Math.abs(best.at - when) ? item : best));
+      const saved = sessions.list(user.name, user.role === 'admin');
+      for (const session of saved) {
+        const sample = nearestSample(session, when);
+        if (sample) return { session: session.id, place: session.place, sample };
+      }
+      return { error: 'No camera data near that time' };
+    }
+    if (name === 'list_sessions') {
+      const limit = Math.min(20, Math.max(1, Number(args.limit) || 8));
+      return sessions.list(user.name, user.role === 'admin').slice(0, limit).map((item) => ({
+        id: item.id, place: item.place, startedAt: item.startedAt, endedAt: item.endedAt, lang: item.lang,
+        lines: item.transcript.length, samples: item.samples.length
+      }));
+    }
+    if (name === 'draft_incident_report') {
+      const form = cleanDraft(args, sites());
+      if (!form.siteId) return { error: 'Need a known site. Name one of the Golaghat sites.' };
+      return { draft: true, form };
+    }
+    if (name === 'propose_incident_action') {
+      const incident = incidents.find(args.incidentId) || incidents.list().find((item) => item.ref === args.incidentId);
+      if (!incident) return { error: 'No such incident' };
+      const action = args.action;
+      if (!['acknowledged', 'resolved', 'dismissed', 'dispatch'].includes(action)) return { error: 'Unknown action' };
+      const proposal = {
+        id: `p-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+        by: user.name,
+        incidentId: incident.id,
+        ref: incident.ref,
+        title: incident.title,
+        action,
+        agency: typeof args.agency === 'string' ? args.agency : '',
+        note: typeof args.note === 'string' ? args.note.slice(0, 400) : '',
+        state: 'pending'
+      };
+      proposals.set(proposal.id, proposal);
+      if (store?.pool) saveProposal(store.pool, proposal).catch((error) => console.error('[DB] proposal', error.message));
+      broadcast('notice', { text: `Approve ${action} for ${incident.ref}?`, proposal });
+      return { pending: true, proposal };
+    }
+    if (name === 'notify_operator') {
+      const text = String(args.text || '').slice(0, 280);
+      if (!text) return { error: 'Need a notice' };
+      broadcast('notice', { text });
+      return { sent: true };
+    }
+    return { error: 'Unknown tool' };
+  };
+
+  app.post('/api/chat', ...operator, limits.chat.guard, json, async (req, res) => {
+    const incoming = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const history = incoming.filter((item) => item && ['user', 'assistant'].includes(item.role) && typeof item.content === 'string')
+      .slice(-12).map((item) => ({ role: item.role, content: item.content.slice(0, 2000) }));
+    if (!history.length || history.at(-1).role !== 'user') return res.status(400).json({ error: 'Send a chat message' });
+    try {
+      let draft = null;
+      const result = await agent.chat(history, async (name, args) => {
+        const out = await runTool(name, args, req.user);
+        if (out?.form) draft = out.form;
+        return out;
+      });
+      usage.record({ provider: 'openrouter', action: 'chat', user: req.user.name, ok: true });
+      if (store?.pool) {
+        saveChat(store.pool, req.user.name, 'user', history.at(-1).content).catch((error) => console.error('[DB] chat', error.message));
+        saveChat(store.pool, req.user.name, 'assistant', result.reply).catch((error) => console.error('[DB] chat', error.message));
+      }
+      const pending = [...proposals.values()].filter((item) => item.by === req.user.name && item.state === 'pending');
+      res.json({ ...result, proposals: pending, draft });
+    } catch (error) {
+      usage.record({ provider: 'openrouter', action: 'chat', user: req.user.name, ok: false });
+      console.error('[Agent]', error.message);
+      res.status(502).json({ error: 'The CivicLens agent could not answer. Try again.' });
+    }
+  });
+  app.post('/api/chat/proposals/:id/:decision', ...operator, json, async (req, res) => {
+    const proposal = proposals.get(req.params.id);
+    if (!proposal || proposal.by !== req.user.name) return res.status(404).json({ error: 'No such proposal' });
+    if (proposal.state !== 'pending') return res.status(409).json({ error: 'That proposal is already closed' });
+    if (req.params.decision === 'reject') {
+      proposal.state = 'rejected';
+      if (store?.pool) saveProposal(store.pool, proposal).catch((error) => console.error('[DB] proposal', error.message));
+      return res.json({ proposal });
+    }
+    if (req.params.decision !== 'approve') return res.status(400).json({ error: 'Approve or reject' });
+    if (proposal.action === 'dispatch') {
+      const incident = incidents.find(proposal.incidentId);
+      const agency = config.agencies.find((item) => item.id === proposal.agency);
+      if (!incident || !agency) return res.status(404).json({ error: 'No such incident or agency' });
+      const dispatch = await dispatchIncident({ incident, agency, by: req.user.name, note: proposal.note, config, fetcher });
+      proposal.state = 'approved';
+      if (store?.pool) saveProposal(store.pool, proposal).catch((error) => console.error('[DB] proposal', error.message));
+      return res.json({ proposal, incident: incidents.addDispatch(incident, dispatch), dispatch });
+    }
+    const result = incidents.setStatus(proposal.incidentId, proposal.action, req.user.name, proposal.note || 'Approved from the master agent');
+    if (result.error) return res.status(result.code || 400).json({ error: result.error });
+    proposal.state = 'approved';
+    if (store?.pool) saveProposal(store.pool, proposal).catch((error) => console.error('[DB] proposal', error.message));
+    res.json({ proposal, incident: result.incident });
   });
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'No such endpoint' }));
@@ -352,6 +541,9 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       for (const res of streams) res.end();
       siteDoc.flush();
       incidentDoc.flush();
+      sessionDoc.flush();
+      inferDoc.flush();
+      usageDoc.flush();
     }
   };
 }

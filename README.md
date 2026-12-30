@@ -60,7 +60,8 @@ It asks for a password and prints an entry. Put it in `CIVICLENS_USERS`, with co
 | `GOOGLE_MAPS_MAP_ID` | Google's demo ID | Your own map style |
 | `GEMINI_API_KEY` | none | Scene check and Gemini voice |
 | `GEMINI_VISION_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_VOICE` | `gemini-3.8-flash`, `gemini-3.8-flash-tts`, `Kore` | Gemini models and voice |
-| `DATA_DIR` | `./data` | Incidents, evidence pictures and site changes |
+| `DATA_DIR` | `./data` | Evidence pictures, and JSON storage when PostgreSQL is not set |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD` | none | PostgreSQL for sites, incidents, sessions, inferences, chat and API usage |
 | `RETENTION_DAYS` | `30` | Closed incidents are deleted after this |
 | `CAMERA_RTSP_<SITE>` | none | Fixed camera, such as `CAMERA_RTSP_CIRCLE_OFFICE=rtsp://...` |
 | `DISPATCH_MODE` | log only | `live` allows messages to agencies |
@@ -99,7 +100,7 @@ npm start
 
 `npm start` uses Unix syntax, so on Windows run it from WSL or Git Bash.
 
-Run **one** server process. Live state is in memory and incidents are JSON files in `DATA_DIR`, so put that folder on storage that survives a deployment. **Settings → System** shows whether the server can write to it.
+Run **one** server process. Live camera state is in memory. With `DB_HOST` set, sites, incidents, sessions, inferences, chat and API usage go to PostgreSQL. Without it, those records stay in JSON files in `DATA_DIR`. Evidence pictures stay in `DATA_DIR`. **Settings → System** shows whether storage is durable.
 
 ### Deploy to Wasmer
 
@@ -146,11 +147,11 @@ The built-in workflow uses RF-DETR for general objects (Nano, Small or Medium, s
 
 | Detects | Model | Validation mAP |
 | --- | --- | --- |
-| Helmets and number plates | [Helmet and no-helmet rider detection](https://universe.roboflow.com/gw-khadatkar-and-sv-wasule/helmet-and-no-helmet-rider-detection) | 97.3% |
+| Helmets and number plates | [Helmet and no-helmet rider detection](https://universe.roboflow.com/gw-khadatkar-and-sv-wasule/helmet-and-no-helmet-rider-detection) | 83.0% |
 | Three riders on a bike | [Triple riding](https://universe.roboflow.com/suseendrakumars-workspace/triple-riding-model) | 94.9% |
 | E-rickshaws | [E-rickshaw detection](https://universe.roboflow.com/vit-hih6y/e-rickshaw-detection-yfgdc) | 97.5% |
 | Auto rickshaws | [Auto rickshaw](https://universe.roboflow.com/autorickshaw-detection/auto-rickshaw-9fpsm) | 85.1% |
 
-The scores are for the model versions pinned in `server/workflow.js`. They are the authors' own validation scores, not measurements on Golaghat roads. The helmet model has a newer version (6) on Roboflow with a different score.
+The scores are for the model versions pinned in `server/workflow.js`. They are the authors' own validation scores, not measurements on Golaghat roads. Helmet version 6 is pinned because version 5 returned no boxes on live inference of its own Universe images.
 
 CivicLens started from Roboflow's inferencejs WebRTC sample app and uses the [`@roboflow/inference-sdk`](https://www.npmjs.com/package/@roboflow/inference-sdk) package.

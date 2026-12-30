@@ -2,11 +2,12 @@ import { connectors, webrtc } from "@roboflow/inference-sdk";
 
 /** One camera running through the Roboflow workflow. */
 export class LiveCamera {
-  constructor({ onFrame, onState }) {
-    Object.assign(this, { onFrame, onState, connection: null, source: null, run: 0 });
+  constructor({ onFrame, onState, onPreview }) {
+    Object.assign(this, { onFrame, onState, onPreview, connection: null, source: null, run: 0 });
   }
 
   get active() { return Boolean(this.connection); }
+  get preview() { return this.source; }
 
   async start({ request, camera }) {
     const run = ++this.run;
@@ -14,13 +15,16 @@ export class LiveCamera {
     let source = null;
     try {
       this.onState("connecting", fixed ? "Connecting to the fixed camera" : "Opening the camera");
+      const warming = fetch("/api/turn-config").catch(() => {});
       if (!fixed) {
         source = await openCamera(camera);
         if (run !== this.run) return stopTracks(source);
         this.source = source;
+        this.onPreview?.(source);
         // The tab can lose its camera without any WebRTC event: unplugged, or taken by another app.
         source.getVideoTracks()[0].addEventListener("ended", () => this.#lost(run, "The camera was disconnected"));
       }
+      await warming;
       this.onState("connecting", "Starting the detection models");
       const options = {
         connector: connectors.withProxyUrl("/api/init-webrtc", { turnConfigUrl: "/api/turn-config" }),
@@ -43,9 +47,10 @@ export class LiveCamera {
       }
       this.connection = connection;
       connection.dataChannel.addEventListener("close", () => this.#lost(run, "The detection session ended"));
+      this.onState("connecting", "Loading the detection models");
       const picture = await connection.remoteStream();
       if (run !== this.run) return null;
-      this.onState("live", "Live");
+      this.onState("connecting", "Waiting for the first annotated frame");
       return picture;
     } catch (error) {
       stopTracks(source);
@@ -126,3 +131,4 @@ export async function still(video, width = 960, quality = 0.82) {
   canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
   return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
 }
+

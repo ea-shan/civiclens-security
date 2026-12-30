@@ -35,7 +35,8 @@ export function newSession(place, lang, now = new Date()) {
     lang,
     position: null,
     transcript: [],
-    wrong: []
+    wrong: [],
+    samples: []
   };
 }
 

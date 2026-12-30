@@ -64,12 +64,21 @@ export function loadConfig(env = process.env) {
     geminiKey: text(env.GEMINI_API_KEY),
     geminiVoice: text(env.GEMINI_VOICE) || 'Kore',
     geminiTts: text(env.GEMINI_TTS_MODEL) || 'gemini-3.8-flash-tts',
-    geminiVision: text(env.GEMINI_VISION_MODEL) || 'gemini-3.8-flash',
+    geminiVision: text(env.GEMINI_VISION_MODEL) || text(env.GEMINI_TEXT_MODEL) || 'gemini-3.8-flash',
+    openrouterKey: text(env.OPENROUTER_API_KEY),
+    openrouterModel: text(env.OPENROUTER_MODEL) || 'google/gemma-4-26b-a4b-it',
+    openrouterOrigin: text(env.OPENROUTER_API_ORIGIN) || 'http://localhost:3000',
     mapsKey: text(env.GOOGLE_MAPS_API_KEY),
     mapsId: text(env.GOOGLE_MAPS_MAP_ID),
+    dbHost: text(env.DB_HOST),
+    dbPort: Number(env.DB_PORT) || 5432,
+    dbName: text(env.DB_NAME),
+    dbUser: text(env.DB_USERNAME) || text(env.DB_USER),
+    dbPassword: text(env.DB_PASSWORD),
     dispatchLive: env.DISPATCH_MODE === 'live',
     dispatchSecret: text(env.DISPATCH_SECRET),
     agencies,
     rtsp: rtspSources(env)
   };
 }
+

@@ -36,7 +36,9 @@ const PATHS = {
   mute: "M4 9v6h4l5 4V5L8 9zM17 9.500l5 5M22 9.500l-5 5",
   scan: "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16",
   close: "M5 5l14 14M19 5 5 19",
-  check: "M5 12.500 10 17 19 7"
+  check: "M5 12.500 10 17 19 7",
+  mic: "M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3",
+  send: "M4 12 20 4l-6 16-3-7z"
 };
 
 export function icon(name) {

@@ -19,7 +19,8 @@ const ROAD_CLASSES = [
 // Universe models, CC BY 4.0. The mAP values are the validation scores published for these versions.
 // A violation needs a stronger detection than a passing vehicle, because an operator may act on it.
 export const SPECIALISTS = [
-  { name: 'helmet', output: 'helmets', model: 'helmet-and-no-helmet-rider-detection/5', label: 'Helmet and plate', confidence: 0.5, map: 97.3 },
+  // Version 5 returned no boxes on live inference of its own Universe images. Version 6 did.
+  { name: 'helmet', output: 'helmets', model: 'helmet-and-no-helmet-rider-detection/6', label: 'Helmet and plate', confidence: 0.4, map: 83.0 },
   { name: 'toto', output: 'totos', model: 'e-rickshaw-detection-yfgdc/1', label: 'E-rickshaw', confidence: 0.5, map: 97.5 },
   { name: 'auto', output: 'autos', model: 'auto-rickshaw-9fpsm/3', label: 'Auto rickshaw', confidence: 0.5, map: 85.1 },
   { name: 'rider', output: 'riders', model: 'triple-riding-model/3', label: 'Triple riding', confidence: 0.55, map: 94.9 }
@@ -47,7 +48,7 @@ const track = (name, source, confidence) => ({
   detections: source,
   track_activation_threshold: confidence,
   high_conf_det_threshold: confidence,
-  minimum_consecutive_frames: 3,
+  minimum_consecutive_frames: 2,
   lost_track_buffer: 30
 });
 
@@ -57,8 +58,8 @@ const lock = (name, confidence) => ({
   name: `${name}_lock`,
   image: '$inputs.image',
   detections: `$steps.${name}_track.tracked_detections`,
-  min_votes: 5,
-  lead_margin: 2,
+  min_votes: 3,
+  lead_margin: 1,
   vote_confidence: confidence
 });
 
@@ -115,7 +116,8 @@ export function buildWorkflow({ mode = 'traffic', profile = 'balanced', readPlat
         ...draw(name, canvas, `$steps.${name}_lock.tracked_detections`, AMBERS)
       );
       canvas = `$steps.${name}_labels.image`;
-      outputs.push(output(field, `$steps.${name}_lock.tracked_detections`));
+      // Helmet boxes must appear on the first frames, including a rider held up to the camera.
+      outputs.push(output(field, name === 'helmet' ? `$steps.${name}.predictions` : `$steps.${name}_lock.tracked_detections`));
     }
     if (readPlates) {
       steps.push(

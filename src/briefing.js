@@ -59,7 +59,12 @@ const VOCAB = {
 
 const ALIASES = {
   "without helmet": "rider without a helmet",
+  "withouthelmet": "rider without a helmet",
+  "no helmet": "rider without a helmet",
+  "no-helmet": "rider without a helmet",
   "with helmet": "rider with a helmet",
+  "withhelmet": "rider with a helmet",
+  helmet: "rider with a helmet",
   licence: "number plate",
   license: "number plate",
   "double rider": "two riders",

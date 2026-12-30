@@ -5,6 +5,7 @@
 import express from 'express';
 import { createApp, errorHandler } from './server/app.js';
 import { loadConfig } from './server/config.js';
+import { dbConfigured, openPostgres } from './server/db.js';
 
 try {
   process.loadEnvFile();
@@ -20,7 +21,21 @@ try {
   process.exit(1);
 }
 
-const { app, auth, close } = createApp(config);
+let store = null;
+if (dbConfigured(config)) {
+  try {
+    store = await openPostgres(config);
+  } catch (error) {
+    console.error(`[DB] Could not connect: ${error.message}`);
+    process.exit(1);
+  }
+}
+
+const { app, auth, close: closeApp } = createApp(config, store ? { store } : {});
+const close = () => {
+  closeApp();
+  store?.close();
+};
 
 let vite;
 if (config.production) {
@@ -47,6 +62,7 @@ const server = app.listen(config.port, (error) => {
   }
   if (auth.configured && !config.sessionSecretSet) console.warn('  SESSION_SECRET is not set. A restart signs everyone out.');
   console.log(`  Dispatch: ${config.dispatchLive ? 'LIVE, webhooks will be called' : 'log only, nothing is sent to any agency'}`);
+  console.log(`  Database: ${store ? 'PostgreSQL' : 'JSON files in DATA_DIR'}`);
 });
 
 let closing = false;

@@ -247,3 +247,19 @@ test('every workflow step only points at steps before it', () => {
   }
   assert.deepEqual(sessionPlan({ privacy: true }).config.streamOutputNames, ['blurred']);
 });
+
+test('turn config is fetched once and reused', async () => {
+  let n = 0;
+  const roboflow = {
+    initializeWebrtcWorker: async () => ({ sdp: 'v=0', type: 'answer' }),
+    fetchTurnConfig: async () => { n += 1; return [{ urls: 'turn:example' }]; }
+  };
+  const { call, signIn } = await boot({ ROBOFLOW_API_KEY: 'topsecret' }, { roboflow });
+  const as = await signIn('desk');
+  const first = await call('GET', '/api/turn-config', { as });
+  const second = await call('GET', '/api/turn-config', { as });
+  assert.equal(n, 1);
+  assert.deepEqual(first.data.iceServers, [{ urls: 'turn:example' }]);
+  assert.deepEqual(second.data.iceServers, first.data.iceServers);
+});
+
