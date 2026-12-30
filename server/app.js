@@ -569,7 +569,10 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
   });
   app.post('/api/chat/duplex', ...operator, limits.chat.guard, json, async (req, res) => {
     try {
-      const session = await duplex.start();
+      const siteId = typeof req.body?.siteId === 'string' ? req.body.siteId : '';
+      const report = inferenceReport(snaps.filter((item) => !siteId || item.siteId === siteId).slice(-80));
+      const seed = `Current CivicLens inference for site ${siteId || 'all'}: ${JSON.stringify(report)}. Speak these detections when asked what the camera sees. Call latest_inferences with this site before a later camera answer.`;
+      const session = await duplex.start(seed);
       duplexCalls.set(session.id, req.user.name);
       usage.record({ provider: 'gemini', action: 'duplex', user: req.user.name, ok: true });
       res.json(session);

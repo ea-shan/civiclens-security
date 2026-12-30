@@ -14,9 +14,18 @@ function waitIce(pc) {
   });
 }
 
-export async function startDuplex({ onEvent, onState } = {}) {
+async function readEvent(data) {
+  const text = typeof data === "string" ? data
+    : data instanceof ArrayBuffer ? new TextDecoder().decode(data)
+    : typeof Blob !== "undefined" && data instanceof Blob ? await data.text()
+    : "";
+  const payload = JSON.parse(text);
+  return payload?.event_type ? payload : payload?.event || payload;
+}
+
+export async function startDuplex({ onEvent, onState, siteId, getFrame } = {}) {
   onState?.("connecting");
-  const session = await api("/chat/duplex", { method: "POST", body: {} });
+  const session = await api("/chat/duplex", { method: "POST", body: { siteId: siteId || "" } });
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
   });
@@ -29,12 +38,27 @@ export async function startDuplex({ onEvent, onState } = {}) {
   };
   for (const track of stream.getTracks()) pc.addTrack(track, stream);
   const channel = pc.createDataChannel("events");
-  channel.onmessage = (event) => {
-    try { onEvent?.(JSON.parse(event.data)); } catch { /* ignore non-json frames */ }
+  let inbound = channel;
+  let timer = null;
+  const bind = (ch) => {
+    ch.binaryType = "arraybuffer";
+    ch.addEventListener("message", async (event) => {
+      inbound = ch;
+      try { onEvent?.(await readEvent(event.data)); } catch { /* ignore non-json frames */ }
+    });
+  };
+  bind(channel);
+  pc.addEventListener("datachannel", (event) => bind(event.channel));
+  const send = (payload) => {
+    const target = inbound.readyState === "open" ? inbound : channel;
+    if (target.readyState === "open") target.send(JSON.stringify(payload));
   };
   const stop = () => {
-    try { if (channel.readyState === "open") channel.send(JSON.stringify({ event_type: "interaction.complete" })); } catch { /* already closed */ }
+    if (timer) clearInterval(timer);
+    timer = null;
+    try { send({ event_type: "interaction.complete" }); } catch { /* already closed */ }
     channel.close();
+    if (inbound !== channel) inbound.close();
     pc.close();
     for (const track of stream.getTracks()) track.stop();
     audio.pause();
@@ -49,15 +73,18 @@ export async function startDuplex({ onEvent, onState } = {}) {
       body: { id: session.id, offer_sdp: pc.localDescription.sdp }
     });
     await pc.setRemoteDescription({ type: "answer", sdp: answer.answer_sdp });
+    if (getFrame) {
+      const pump = async () => {
+        const data = await getFrame();
+        if (data) send({ event_type: "input.video.append", mime_type: "image/jpeg", data });
+      };
+      pump().catch(() => {});
+      timer = setInterval(() => { pump().catch(() => {}); }, 1000);
+    }
     onState?.("live");
   } catch (error) {
     stop();
     throw error;
   }
-  return {
-    send(payload) {
-      if (channel.readyState === "open") channel.send(JSON.stringify(payload));
-    },
-    stop
-  };
+  return { send, stop };
 }

@@ -26,17 +26,22 @@ export function createDuplex(config, fetcher = fetch) {
   };
 
   return {
-    async start() {
-      const created = await google('/v1beta/interactions', {
+    async start(seed) {
+      const body = {
         model: DUPLEX_MODEL,
         store: false,
-        system_instruction: `${SYSTEM} This is a live spoken conversation. The operator can talk over you. Keep replies short.`,
+        system_instruction: `${SYSTEM} This is a live spoken conversation. The operator can talk over you. Keep replies short. Camera JPEGs may arrive at 1 FPS. When the session begins, greet the operator and say what the live camera currently sees from the seeded CivicLens inference and the arriving frames. Name every class, count, helmet, and score. Before a later camera answer, call latest_inferences and speak every class from that report. Do not invent detections. If there are no frames, say the camera has no inference yet.`,
         tools: liveTools(),
         generation_config: {
           thinking_level: 'low',
           speech_config: [{ voice: 'Fola', language: 'en-US' }]
         }
-      });
+      };
+      if (seed) {
+        body.input = [{ type: 'text', text: String(seed) }];
+        body.input_mode = 'silent';
+      }
+      const created = await google('/v1beta/interactions', body);
       if (!created.id) throw new Error('Gemini did not start a duplex session');
       return { id: created.id, model: DUPLEX_MODEL };
     },

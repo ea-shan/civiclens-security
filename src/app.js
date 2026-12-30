@@ -1143,6 +1143,7 @@ let chatBusy = false;
 let chatHear = null;
 let chatDuplex = null;
 const liveLines = new Map();
+const liveFinal = new Map();
 const chatLang = () => ({ en: "en-IN", hi: "hi-IN", as: "as-IN" }[prefs.lang] || "en-IN");
 function setChatState(state, label) {
   $("chatPanel").dataset.state = state;
@@ -1194,6 +1195,7 @@ function stopDuplex() {
   chatDuplex?.stop();
   chatDuplex = null;
   liveLines.clear();
+  liveFinal.clear();
 }
 function paintLiveLine(id, role, text, replace = false) {
   let index = liveLines.get(id);
@@ -1207,9 +1209,17 @@ function paintLiveLine(id, role, text, replace = false) {
 }
 async function onDuplexEvent(event) {
   if (event.event_type === "output.transcript.start") {
+    liveFinal.set(event.transcript_id, "");
     paintLiveLine(event.transcript_id, event.source === "user" ? "user" : "assistant", "");
-  } else if (event.event_type === "output.transcript.delta" && event.transcription_type !== "interim" && event.text) {
-    paintLiveLine(event.transcript_id, event.source === "user" ? "user" : "assistant", event.text);
+  } else if (event.event_type === "output.transcript.delta" && event.text) {
+    const id = event.transcript_id;
+    const role = event.source === "user" ? "user" : "assistant";
+    if (event.transcription_type === "interim") {
+      paintLiveLine(id, role, `${liveFinal.get(id) || ""}${event.text}`, true);
+    } else {
+      liveFinal.set(id, `${liveFinal.get(id) || ""}${event.text}`);
+      paintLiveLine(id, role, liveFinal.get(id), true);
+    }
   } else if (event.event_type === "function_call") {
     let args = event.arguments;
     if (typeof args === "string") {
@@ -1235,7 +1245,17 @@ async function startTalk() {
   try {
     chatDuplex = await startDuplex({
       onEvent: onDuplexEvent,
-      onState: (state) => setChatState(state === "live" ? "listen" : "wait", state === "live" ? "Duplex · live" : "Duplex · connecting")
+      onState: (state) => setChatState(state === "live" ? "listen" : "wait", state === "live" ? "Duplex · live" : "Duplex · connecting"),
+      siteId: prefs.site,
+      getFrame: async () => {
+        if (!camera.active) return "";
+        const blob = await still($("video"), 640, 0.7);
+        if (!blob || blob.size > 48000) return "";
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let binary = "";
+        for (const b of bytes) binary += String.fromCharCode(b);
+        return btoa(binary);
+      }
     });
     $("chatMic").setAttribute("aria-pressed", "true");
   } catch (error) {

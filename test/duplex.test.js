@@ -25,6 +25,11 @@ test('duplex start asks Gemini for a stored-off live session and WebRTC answers 
   assert.equal(calls[0].body.store, false);
   assert.equal(calls[0].body.generation_config.thinking_level, 'low');
   assert.equal(calls[0].key, 'k');
+  assert.equal(calls[0].body.input_mode, undefined);
+  const seeded = await duplex.start('2 riders, 1 without a helmet');
+  assert.equal(seeded.id, 'ix-duplex');
+  assert.equal(calls[1].body.input_mode, 'silent');
+  assert.equal(calls[1].body.input[0].text, '2 riders, 1 without a helmet');
   assert.equal(await duplex.answer('ix-duplex', 'v=0\r\noffer'), 'v=0\r\nanswer');
-  assert.equal(calls[1].body.offer_sdp, 'v=0\r\noffer');
+  assert.equal(calls[2].body.offer_sdp, 'v=0\r\noffer');
 });
