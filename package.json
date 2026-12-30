@@ -1,29 +1,37 @@
 {
-  "name": "roboflow-webrtc-secure-example",
-  "version": "1.0.0",
-  "description": "Secure WebRTC streaming example using Roboflow InferenceJS with backend proxy",
+  "name": "civiclens",
+  "version": "2.0.0",
+  "description": "CivicLens by AgentiQ Technologies: a live traffic and civic safety control room",
   "type": "module",
   "scripts": {
     "dev": "node server.js",
     "build": "vite build",
-    "start": "NODE_ENV=production node server.js"
+    "start": "NODE_ENV=production node server.js",
+    "test": "node src/briefing.js && node src/sessions.js && node --test test/*.test.js",
+    "add-user": "node scripts/add-user.js"
   },
   "keywords": [
+    "traffic",
+    "computer-vision",
     "roboflow",
     "webrtc",
-    "computer-vision",
-    "streaming",
-    "inference"
+    "control-room"
   ],
-  "author": "",
+  "author": "AgentiQ Technologies",
   "license": "MIT",
   "dependencies": {
-    "@roboflow/inference-sdk": "^0.1.13",
-    "cors": "^2.8.5",
-    "dotenv": "^16.3.1",
-    "express": "^4.18.2"
+    "@fontsource-variable/ibm-plex-sans": "^6.0.2",
+    "@fontsource/ibm-plex-mono": "^6.0.2",
+    "@roboflow/inference-sdk": "^0.4.0",
+    "express": "^5.3.0",
+    "helmet": "^9.0.0",
+    "leaflet": "^1.9.4"
   },
   "devDependencies": {
-    "vite": "^5.3.3"
+    "vite": "^8.4.6"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.12"
   }
 }

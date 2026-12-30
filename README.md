@@ -1,147 +1,148 @@
 # CivicLens
 
-CivicLens is a live camera monitor for traffic and civic activity in Golaghat district, Assam. It streams a webcam or phone camera through computer vision models, draws what it finds on the video, and describes the scene aloud in English, Hindi or Assamese.
-
-The camera wall has six displays. Only **Dhansiri ghat** has a live source, which is the camera of the device you open the app on. The other five (Mission Road, Circle Office, Debraj Roy College, Dergaon bazaar, Bokakhat chariali) are empty slots.
+CivicLens by **AgentiQ Technologies** is a live control room for traffic and civic safety in Golaghat district, Assam. It runs a phone, webcam or fixed camera through computer vision models, scores the scene, raises alerts, and lets operators hand incidents to police, ambulance, fire and other services.
 
 ## Features
 
-- **Two scene modes.** Everyday reports people, animals and objects. Traffic adds vehicles, helmets, number plates and rickshaws.
-- **Traffic alerts.** Riders without a helmet, three people on one bike, and overcrowded e-rickshaws (more than five people inside one e-rickshaw box).
-- **Spoken commentary.** Uses Gemini text-to-speech when a key is set, and the browser's own voice otherwise.
-- **Text reading.** Reads aloud a page, card or sign held in view.
-- **Wrong marks.** Tap **Wrong** on a detection to drop it from the commentary and record the mistake.
-- **Saved sessions.** Each camera run keeps its transcript, wrong marks and GPS position in the browser, and downloads as JSON.
-- **Camera controls.** Front and back switching, rotation, full view, resolution and frame rate.
-- **Custom workflows.** Run your own Roboflow workflow in place of the built-in one.
+- **Live detection with scores.** RF-DETR and four specialist models find road users, helmets, e-rickshaws, auto rickshaws and triple riding. Each object is tracked, and its class is settled by vote across frames.
+- **Traffic density and risk.** Both run from 0 to 100, and the dashboard shows what makes up the risk score.
+- **Alerts backed by evidence.** An alert needs a steady detection over several frames. It opens an incident with a picture, score and location.
+- **Dispatch.** Operators acknowledge, dispatch, resolve or dismiss. An alert that nobody acknowledges in time escalates. [Nothing is sent to an agency by default](#alerts-and-dispatch).
+- **AI scene check.** On request, Gemini looks at one still for accidents, fire, flooding and similar hazards. An operator decides whether to open an incident.
+- **Map.** Sites, live cameras and open incidents on Google Maps with live traffic, or OpenStreetMap without a key.
+- **Camera wall.** Any signed-in device can put a site live, and every other screen sees it.
+- **Commentary** in English, Hindi and Assamese, by Gemini or the browser's voice.
+- **Accounts.** Viewers watch, operators run cameras and incidents, admins also edit sites.
+- **Privacy view.** Blurs people and vehicles in the picture.
 
 ### Known limits
 
-- Number plates are detected as boxes. There is no dedicated plate reader.
-- Speed is not detected.
-- Passengers hidden from the camera are not counted, so some overcrowded e-rickshaws are missed.
+- Accuracy has not been measured on Golaghat roads. Test each site, then adjust the thresholds in `server/workflow.js` and the rules in `src/scene.js`.
+- The density and risk weights are planning values chosen for CivicLens. They are not an official traffic measure.
+- Speed is not detected. Passengers hidden from the camera are not counted.
+- Plate readings are unverified. Do not use one as proof on its own.
+- Dhansiri ghat, Mission Road, Dergaon bazaar and Bokakhat chariali have approximate map pins. An admin can set the real spot on the Map page.
 
 ## Quick start
 
-You need Node.js (24 matches production; Vite 5 needs 18, or 20 and later), a [Roboflow API key](https://app.roboflow.com/settings/api), and a camera.
+You need Node.js 22.12 or later (production uses 24), a [Roboflow API key](https://app.roboflow.com/settings/api) and a camera.
 
 ```bash
 git clone https://github.com/ea-shan/civiclens-security.git
 cd civiclens-security
 npm ci
-cp .env.example .env
-```
-
-Set `ROBOFLOW_API_KEY` in `.env`, then start the app:
-
-```bash
+cp .env.example .env    # then set ROBOFLOW_API_KEY
 npm run dev
 ```
 
-Open <http://localhost:3000> and allow camera access. Location access is optional and adds coordinates to sessions.
+Open <http://localhost:3000>. In development with no accounts set, everyone has admin access. Browsers only allow the camera on `localhost` or over HTTPS.
 
-Browsers only allow camera access on `localhost` or over HTTPS, so opening `http://<your-ip>:3000` on a phone will not work.
+## Accounts
 
-## Using the app
+Production requires sign-in. **Until `CIVICLENS_USERS` is set, nobody can sign in to a production server.**
 
-1. Press **Start Camera**. The first frames take a few seconds while the models load.
-2. Select the **Dhansiri ghat** tile to open the large view, which has the detections, commentary, transcript and saved sessions.
-3. Set **Scene** to **Traffic** if the camera faces a road. The default is Everyday.
-4. Choose the commentary language.
-5. Press **Stop** to end the session.
+```bash
+npm run add-user -- asha admin
+```
 
-Scene commentary is spoken and added to the transcript only while the large view is open and the voice is on.
+It asks for a password and prints an entry. Put it in `CIVICLENS_USERS`, with commas between people. Keep the quotes in a `.env` file, and leave them out in a hosting dashboard. Also set `SESSION_SECRET` to a long random value, for example from `openssl rand -hex 32`. Changing someone's password ends their sessions.
 
 ## Environment variables
 
-The server reads these from `.env` locally, or from the host's environment in production.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ROBOFLOW_API_KEY` | none | Runs the vision models. Cameras cannot start without it |
+| `ROBOFLOW_PLAN` | `webrtc-gpu-small` | Roboflow GPU size for streams |
+| `ROBOFLOW_SERVER_URL` | Roboflow's hosted server | Uses another inference server |
+| `CIVICLENS_USERS` | none | Accounts. Required in production |
+| `SESSION_SECRET` | random at each start | Signs session cookies. Required in production, or a restart signs everyone out |
+| `GOOGLE_MAPS_API_KEY` | none | Google Maps with live traffic |
+| `GOOGLE_MAPS_MAP_ID` | Google's demo ID | Your own map style |
+| `GEMINI_API_KEY` | none | Scene check and Gemini voice |
+| `GEMINI_VISION_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_VOICE` | `gemini-3.8-flash`, `gemini-3.8-flash-tts`, `Kore` | Gemini models and voice |
+| `DATA_DIR` | `./data` | Incidents, evidence pictures and site changes |
+| `RETENTION_DAYS` | `30` | Closed incidents are deleted after this |
+| `CAMERA_RTSP_<SITE>` | none | Fixed camera, such as `CAMERA_RTSP_CIRCLE_OFFICE=rtsp://...` |
+| `DISPATCH_MODE` | log only | `live` allows messages to agencies |
+| `DISPATCH_WEBHOOK_<AGENCY>` | none | HTTPS address that receives incidents |
+| `DISPATCH_PHONE_<AGENCY>` | 112 and 108 | Number on the call button |
+| `DISPATCH_SECRET` | none | Signs messages (`x-civiclens-signature`, HMAC-SHA256) |
+| `TRUST_PROXY` | `1` in production | Number of proxies in front of the server |
+| `PORT` | `3000` | Server port |
 
-| Variable | Required | Default | Purpose |
-| --- | --- | --- | --- |
-| `ROBOFLOW_API_KEY` | Yes | none | Runs the vision models |
-| `ROBOFLOW_SERVER_URL` | No | Roboflow's hosted server | Uses a different inference server |
-| `GEMINI_API_KEY` | No | none | Turns on the Gemini voice. [Get a key](https://aistudio.google.com/apikey) |
-| `GEMINI_TTS_MODEL` | No | `gemini-3.8-flash-tts` | First speech model to try |
-| `GEMINI_VOICE` | No | `Kore` | Gemini voice name |
-| `PORT` | No | `3000` | Server port |
-| `NODE_ENV` | No | unset | `production` serves the built files in `public/`. `npm start` sets it for you |
+Site IDs are `DHANSIRI`, `MISSION_ROAD`, `CIRCLE_OFFICE`, `DEBRAJ_ROY`, `DERGAON` and `BOKAKHAT`. Agencies are `POLICE`, `AMBULANCE`, `FIRE`, `TRAFFIC`, `MUNICIPAL` and `FOREST`.
 
-If a Gemini model is out of quota or unavailable, the server tries `gemini-3.8-flash-lite-tts` and then `gemini-2.5-flash-preview-tts`. If all of them fail, English and Hindi fall back to the browser voice. Assamese stays silent unless the device has an Assamese voice.
+The Google Maps key is visible in the browser, as every Maps key is. Turn on billing and the Maps JavaScript API, then [restrict the key](https://developers.google.com/maps/api-security-best-practices) to your site's address and to that API.
 
-## Production build
+## Alerts and dispatch
+
+A detection never contacts anyone. An operator has to press **Dispatch** and confirm.
+
+- **Log only (default).** The dispatch is written to the incident and marked "Logged, not sent". The call button shows the agency's number.
+- **Live.** With `DISPATCH_MODE=live` and a webhook for that agency, CivicLens posts the incident as JSON. A failed message leaves the incident open.
+
+Agree the process with each agency before turning on live dispatch. CivicLens does not replace calling 112.
+
+| Severity | Escalates if not acknowledged in |
+| --- | --- |
+| Critical | 1 minute |
+| High | 3 minutes |
+| Medium | 15 minutes |
+| Low | 1 hour |
+
+## Production
 
 ```bash
 npm run build
 npm start
 ```
 
-`npm run build` writes the front end to `public/`, and `npm start` serves it. `npm start` uses Unix syntax to set `NODE_ENV`, so on Windows run it from WSL or Git Bash with `NODE_ENV=production node server.js`.
+`npm start` uses Unix syntax, so on Windows run it from WSL or Git Bash.
 
-## Deploy to Wasmer
+Run **one** server process. Live state is in memory and incidents are JSON files in `DATA_DIR`, so put that folder on storage that survives a deployment. **Settings → System** shows whether the server can write to it.
 
-The [`Anybuild`](Anybuild) file holds the Wasmer build settings: Node 24, npm 11, `npm run build`, then `NODE_ENV=production node server.js`.
+### Deploy to Wasmer
+
+The [`Anybuild`](Anybuild) file holds the build settings.
 
 1. In the Wasmer dashboard, open your app and go to **Settings → Git**. [Connect the GitHub repository](https://docs.wasmer.io/edge/git/wasmer-for-github) and choose the deployment branch.
-2. Go to **Settings → Secrets** and add `ROBOFLOW_API_KEY`, plus `GEMINI_API_KEY` if you want the Gemini voice.
-3. Push to the deployment branch. Each push creates a deployment.
-4. Open `/api/health` on the deployed site and check that `apiKeyConfigured` is `true`.
+2. Go to **Settings → Secrets** and add `ROBOFLOW_API_KEY`, `CIVICLENS_USERS` and `SESSION_SECRET`, plus the optional ones you want.
+3. Attach [persistent storage](https://docs.wasmer.io/edge/guides/volumes/) and point `DATA_DIR` at it. Without it, a deployment can erase incidents.
+4. Push to the deployment branch, then check that `/api/health` shows `apiKeyConfigured` and `loginConfigured` as `true`.
 
-Secrets take effect on the [next deployment](https://wasmer.io/posts/securing-the-edge-introducing-secrets-in-wasmer-edge), so redeploy after changing one.
-
-Leave the install command in the Wasmer dashboard empty. A custom one replaces the install step in `Anybuild`, and the build then cannot find `package.json`.
+Secrets take effect on the [next deployment](https://wasmer.io/posts/securing-the-edge-introducing-secrets-in-wasmer-edge). Leave the install command in the dashboard empty. A custom one replaces the install step in `Anybuild`, and the build then cannot find `package.json`.
 
 ## How it works
 
-```
-                 setup requests                API keys added
-┌───────────┐  ──────────────────►  ┌────────────────┐  ──────►  Roboflow
-│  Browser  │                       │ Express server │
-└───────────┘  ◄──────────────────  └────────────────┘  ──────►  Gemini TTS
-      ▲
-      │          live video and detections over WebRTC
-      └───────────────────────────────────────────────────────►  Roboflow
-```
-
-The server sets up the connection so that the API keys never reach the browser. After that, video travels between the browser and Roboflow over WebRTC.
+The browser sends its connection offer to the server. The server builds the Roboflow workflow, adds the API key and starts the session. Video then travels directly between the browser and Roboflow over WebRTC, and detections come back with it. The browser scores them and reports incidents to the server, which shares them with every open screen.
 
 | Path | Contents |
 | --- | --- |
-| `server.js` | API routes, Gemini speech, static files |
-| `src/index.html` | Page markup and styles |
-| `src/app.js` | Camera, Roboflow workflow, voice playback, UI |
-| `src/briefing.js` | Turns detections into cards and sentences in three languages |
-| `src/sessions.js` | Saves sessions in the browser |
+| `server/app.js` | API routes, security headers, live updates |
+| `server/workflow.js` | The Roboflow workflow and its thresholds |
+| `server/incidents.js`, `server/dispatch.js` | Incident steps, escalation, dispatch |
+| `server/auth.js`, `server/config.js`, `server/store.js` | Accounts, settings, storage |
+| `server/sites.js`, `server/agencies.js` | Default sites, agencies and incident types |
+| `src/scene.js` | Scores and alert rules |
+| `src/app.js`, `src/incidents.js`, `src/lib/` | The control room |
+| `src/briefing.js` | Commentary in three languages |
 
-### API
-
-| Endpoint | Purpose |
-| --- | --- |
-| `POST /api/init-webrtc` | Starts a Roboflow stream |
-| `GET /api/turn-config` | Returns TURN servers for restrictive networks |
-| `POST /api/voice` | Turns up to 600 characters into speech. `lang` is `en`, `hi` or `as` |
-| `GET /api/health` | Shows whether the server is up and which keys are set |
-
-### Checks
-
-There is no test suite. Two modules have built-in checks:
+### Tests
 
 ```bash
-node src/briefing.js
-node src/sessions.js
+npm test
 ```
-
-They print `briefing ok` and `sessions ok`.
 
 ## Privacy and security
 
-- Camera video is sent to Roboflow for processing. Commentary text, including any text read from the camera, is sent to Google when the Gemini voice is on.
-- Sessions stay in the browser's local storage, which keeps the latest 20. Downloaded session files can contain GPS coordinates.
-- The API routes have no login and accept requests from any website, so anyone who can reach the server can use your Roboflow and Gemini quota. Add access control before sharing a public URL widely.
-- The voice limit of 30 requests a minute is shared by all visitors.
+- Camera video goes to Roboflow. Scene check stills and commentary text go to Google when a Gemini key is set.
+- Evidence pictures show people. They are stored in `DATA_DIR`, need sign-in to view, and are deleted with their incident. The privacy view blurs new pictures, but Roboflow still receives the original video.
+- All routes except health and sign-in need an account. Requests are limited per person.
+- Tell the public that cameras are in use, and check your duties under India's data protection law before recording in public.
 
 ## Models and credits
 
-The built-in workflow uses `rfdetr-nano` for general objects and OCR for text, plus these Roboflow Universe models, licensed CC BY 4.0:
+The built-in workflow uses RF-DETR for general objects (Nano, Small or Medium, set by the accuracy choice) and OCR for text, plus these Roboflow Universe models, licensed CC BY 4.0:
 
 | Detects | Model | Validation mAP |
 | --- | --- | --- |
@@ -150,6 +151,6 @@ The built-in workflow uses `rfdetr-nano` for general objects and OCR for text, p
 | E-rickshaws | [E-rickshaw detection](https://universe.roboflow.com/vit-hih6y/e-rickshaw-detection-yfgdc) | 97.5% |
 | Auto rickshaws | [Auto rickshaw](https://universe.roboflow.com/autorickshaw-detection/auto-rickshaw-9fpsm) | 85.1% |
 
-The scores are for the model versions pinned in `src/app.js`. The helmet model has a newer version (6) on Roboflow with a different score.
+The scores are for the model versions pinned in `server/workflow.js`. They are the authors' own validation scores, not measurements on Golaghat roads. The helmet model has a newer version (6) on Roboflow with a different score.
 
 CivicLens started from Roboflow's inferencejs WebRTC sample app and uses the [`@roboflow/inference-sdk`](https://www.npmjs.com/package/@roboflow/inference-sdk) package.

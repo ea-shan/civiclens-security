@@ -40,6 +40,8 @@ const VOCAB = {
   "traffic light": { hi: "ट्रैफिक लाइट", as: ["ট্ৰেফিক লাইট", "টা"] },
   cat: { hi: "बिल्ली", as: ["মেকুৰী", "টা"] },
   dog: { hi: "कुत्ता", as: ["কুকুৰ", "টা"] },
+  elephant: { hi: "हाथी", as: ["হাতী", "টা"], alert: true },
+  horse: { hi: "घोड़ा", as: ["ঘোঁৰা", "টা"] },
   cow: { hi: "गाय", as: ["গৰু", "জনী"] },
   bird: { hi: "पक्षी", as: ["চৰাই", "টা"] },
   umbrella: { hi: "छाता", as: ["ছাতি", "খন"] },
@@ -63,6 +65,9 @@ const ALIASES = {
   "double rider": "two riders",
   "triple rider": "three riders",
   "e rickshaw": "e-rickshaw",
+  erickshaw: "e-rickshaw",
+  toto: "e-rickshaw",
+  auto: "auto rickshaw",
   tv: "TV"
 };
 
@@ -113,7 +118,7 @@ function opener(options, key) {
   return options[hash % options.length];
 }
 
-function spokenName(name) {
+export function canonicalName(name) {
   const text = String(name).replace(/[_-]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
   if (ALIASES[text]) return ALIASES[text];
   if (text.includes("rickshaw")) return text.startsWith("e ") ? "e-rickshaw" : "auto rickshaw";
@@ -152,13 +157,13 @@ const TRAFFIC_NAMES = new Set([
 // ponytail: an e-rickshaw seats 4 plus the driver; counts person centres inside its box.
 // Hidden passengers undercount, so it misses more than it false-alarms. Upgrade: train an "overcrowded" class.
 const TOTO_LIMIT = 5;
-function overcrowdedTotos(detections) {
+export function overcrowdedTotos(detections) {
   const people = detections.filter((item) => item.name === "person" && Number.isFinite(item.x));
   return detections.filter((toto) => toto.name === "e-rickshaw" && toto.width > 0).filter((toto) => {
     const inside = people.filter((person) =>
       Math.abs(person.x - toto.x) <= toto.width * 0.55 && Math.abs(person.y - toto.y) <= toto.height * 0.55);
     return inside.length > TOTO_LIMIT;
-  }).length;
+  });
 }
 
 function groupOf(name) {
@@ -214,7 +219,7 @@ function walk(value, key, found, depth) {
     const classes = value.map((item) => item && (item.class || item.class_name || item.label));
     if (value.length && classes.every((name) => typeof name === "string")) {
       value.forEach((item, index) => found.detections.push({
-        name: spokenName(classes[index]),
+        name: canonicalName(classes[index]),
         confidence: item.confidence,
         x: item.x,
         y: item.y,
@@ -240,53 +245,6 @@ export function inferencePayload(message) {
   return message;
 }
 
-function gzipOffset(bytes) {
-  const limit = Math.min(bytes.length - 1, 32);
-  for (let index = 0; index < limit; index += 1) {
-    if (bytes[index] === 0x1f && bytes[index + 1] === 0x8b) return index;
-  }
-  return -1;
-}
-
-async function inflate(bytes) {
-  const start = gzipOffset(bytes);
-  if (start < 0) return bytes;
-  const stream = new Blob([bytes.subarray(start)]).stream().pipeThrough(new DecompressionStream("gzip"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-
-export async function decodeInferenceMessage(buffer, pending = new Map()) {
-  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 12) return null;
-  const view = new DataView(buffer);
-  const frameId = view.getUint32(0, true);
-  const index = view.getUint32(4, true);
-  const total = view.getUint32(8, true) || 1;
-  let bytes = new Uint8Array(buffer, 12);
-  if (total > 1 && total < 64) {
-    let bucket = pending.get(frameId);
-    if (!bucket || bucket.total !== total) {
-      bucket = { total, parts: new Map() };
-      pending.set(frameId, bucket);
-    }
-    bucket.parts.set(index, bytes);
-    if (bucket.parts.size < total) return null;
-    const size = [...bucket.parts.values()].reduce((sum, part) => sum + part.length, 0);
-    const joined = new Uint8Array(size);
-    let offset = 0;
-    for (let partIndex = 0; partIndex < total; partIndex += 1) {
-      const part = bucket.parts.get(partIndex);
-      if (!part) return null;
-      joined.set(part, offset);
-      offset += part.length;
-    }
-    pending.delete(frameId);
-    bytes = joined;
-  }
-  const text = new TextDecoder().decode(await inflate(bytes)).trim();
-  if (!text.startsWith("{") && !text.startsWith("[")) return null;
-  return JSON.parse(text);
-}
-
 export function describeInference(payload, place = "This camera", { lang = "en", ignored = new Set(), mode = "traffic" } = {}) {
   const say = SAY[lang] || SAY.en;
   if (!SAY[lang]) lang = "en";
@@ -296,7 +254,7 @@ export function describeInference(payload, place = "This camera", { lang = "en",
     found.detections = found.detections.filter((item) => !TRAFFIC_NAMES.has(item.name));
     found.flags = found.flags.filter(([key]) => !/helmet|ride|plate|licen/i.test(String(key)));
   }
-  const crowded = mode === "traffic" ? overcrowdedTotos(found.detections) : 0;
+  const crowded = mode === "traffic" ? overcrowdedTotos(found.detections).length : 0;
   for (let index = 0; index < crowded; index += 1) found.detections.push({ name: "overcrowded e-rickshaw" });
 
   const tallies = new Map();
@@ -524,13 +482,6 @@ async function checkBriefing() {
   const wrappedLine = describeInference(wrapped, "Dhansiri ghat");
   if (wrappedLine.spoken !== "Dhansiri ghat. 2 objects in frame.") throw new Error(wrappedLine.spoken);
   if (wrappedLine.spoken.includes("480")) throw new Error(wrappedLine.spoken);
-
-  const gzip = Uint8Array.from("1f8b0800000000000013ab564ace2fcd2b51b232aa05006a31f6f10b000000".match(/../g), (byte) => parseInt(byte, 16));
-  const frame = new ArrayBuffer(12 + gzip.length);
-  new DataView(frame).setUint32(8, 1, true);
-  new Uint8Array(frame, 12).set(gzip);
-  const decoded = await decodeInferenceMessage(frame);
-  if (decoded.count !== 2) throw new Error(JSON.stringify(decoded));
 
   const page = describeInference({
     predictions: [{ class: "book" }],
