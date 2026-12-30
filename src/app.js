@@ -750,6 +750,54 @@ async function checkScene() {
 }
 
 // ---- Settings
+async function setupCameras() {
+  const panel = $("thirdPartyPanel");
+  const admin = state.user.role === "admin";
+  panel.hidden = !admin;
+  if (!admin) return;
+  $("cameraSite").replaceChildren(...state.sites.map((item) => el("option", { value: item.id }, item.name)));
+  $("cameraSite").value = prefs.site;
+  const paint = async () => {
+    const reply = await api("/cameras");
+    const row = reply.cameras.find((item) => item.siteId === $("cameraSite").value);
+    $("cameraUrl").value = "";
+    $("cameraUrl").placeholder = row ? row.address : "rtsp://user:password@camera-ip:554/Streaming/Channels/102";
+    setText($("cameraStatus"), row ? `${row.stored ? "Saved on this server" : "Set in the server environment"}: ${row.address}` : "No third-party camera on this site yet.");
+  };
+  $("cameraSite").onchange = () => paint().catch((error) => toast(error.message, "error"));
+  const busy = (on) => { $("cameraForm").querySelector("button[type=submit]").disabled = on; $("cameraClear").disabled = on; };
+  $("cameraForm").onsubmit = async (event) => {
+    event.preventDefault();
+    busy(true);
+    try {
+      const reply = await api(`/sites/${$("cameraSite").value}/camera`, { method: "PUT", body: { rtspUrl: $("cameraUrl").value } });
+      state.rtspSites = reply.rtspSites;
+      $("cameraUrl").value = "";
+      await fillSources();
+      await paint();
+      toast("Camera saved. Choose Fixed camera at the site, then start.");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      busy(false);
+    }
+  };
+  $("cameraClear").onclick = async () => {
+    busy(true);
+    try {
+      const reply = await api(`/sites/${$("cameraSite").value}/camera`, { method: "DELETE" });
+      state.rtspSites = reply.rtspSites;
+      await fillSources();
+      await paint();
+      toast("Saved camera removed.");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      busy(false);
+    }
+  };
+  await paint().catch((error) => toast(error.message, "error"));
+}
 async function fillSources() {
   const cameras = await listCameras();
   const options = [["", "Default camera on this device"], ...cameras.map((item) => [item.id, item.label]), ...(state.rtspSites.length ? [["fixed", `Fixed camera at the site (${state.rtspSites.length} set up)`]] : [])];
@@ -777,6 +825,7 @@ function setupSettings() {
   bind("privacy", "privacy");
   bind("plates", "plates");
   $("sourceSelect").addEventListener("change", (event) => { prefs.source = event.target.value; prefs.facing = ""; savePrefs(); paintStage(); });
+  setupCameras();
   const { custom } = prefs;
   $("custom").checked = custom.on;
   $("customFields").hidden = !custom.on;

@@ -49,7 +49,7 @@ const report = { type: 'accident', siteId: 'circle-office', evidence: 'Two bikes
 
 test('nothing but health and session answers without signing in', async () => {
   const { call } = await boot();
-  for (const [method, url] of [['GET', '/api/state'], ['GET', '/api/events'], ['POST', '/api/init-webrtc'], ['GET', '/api/turn-config'], ['POST', '/api/voice'], ['POST', '/api/assess'], ['POST', '/api/incidents'], ['GET', '/api/sites/dhansiri/frame']]) {
+  for (const [method, url] of [['GET', '/api/state'], ['GET', '/api/events'], ['GET', '/api/cameras'], ['POST', '/api/init-webrtc'], ['GET', '/api/turn-config'], ['POST', '/api/voice'], ['POST', '/api/assess'], ['POST', '/api/incidents'], ['GET', '/api/sites/dhansiri/frame']]) {
     assert.equal((await call(method, url)).status, 401, `${method} ${url}`);
   }
   const health = await call('GET', '/api/health');
@@ -291,4 +291,23 @@ test('inference report keeps Traffic and Everyday apart and lists what was seen'
   assert.equal(typeof report.traffic.latest[0].atIst, 'string');
   assert.ok(report.traffic.latest[0].atIst.length > 8);
   assert.equal(report.everyday.recent.length, 2);
+});
+
+test('admins can attach a third-party camera without exposing the password', async () => {
+  const asked = [];
+  const roboflow = { initializeWebrtcWorker: async (body) => { asked.push(body); return { sdp: 'answer', type: 'answer' }; } };
+  const { call, signIn } = await boot({ ROBOFLOW_API_KEY: 'topsecret' }, { roboflow });
+  const [boss, desk] = [await signIn('boss'), await signIn('desk')];
+  assert.equal((await call('PUT', '/api/sites/dhansiri/camera', { as: desk, body: { rtspUrl: 'rtsp://u:secret@10.0.0.8/Streaming/Channels/102' } })).status, 403);
+  assert.equal((await call('PUT', '/api/sites/dhansiri/camera', { as: boss, body: { rtspUrl: 'http://camera' } })).status, 400);
+  const saved = await call('PUT', '/api/sites/dhansiri/camera', { as: boss, body: { rtspUrl: 'rtsp://u:secret@10.0.0.8/Streaming/Channels/102' } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.camera.address.includes('secret'), false);
+  assert.deepEqual((await call('GET', '/api/state', { as: desk })).data.rtspSites, ['dhansiri']);
+  const listed = await call('GET', '/api/cameras', { as: boss });
+  assert.equal(listed.data.cameras[0].address.includes('secret'), false);
+  await call('POST', '/api/init-webrtc', { as: desk, body: { offer: { sdp: 'v=0', type: 'offer' }, wrtcParams: { workflowsParameters: { civiclens: { rtspSite: 'dhansiri', mode: 'traffic' } } } } });
+  assert.equal(asked[0].config.rtspUrl, 'rtsp://u:secret@10.0.0.8/Streaming/Channels/102');
+  assert.equal((await call('DELETE', '/api/sites/dhansiri/camera', { as: boss })).status, 200);
+  assert.deepEqual((await call('GET', '/api/state', { as: desk })).data.rtspSites, []);
 });

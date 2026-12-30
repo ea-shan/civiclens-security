@@ -158,6 +158,16 @@
       <label>Frame rate<select id="fps"><option value="15">15 fps</option><option value="24">24 fps</option><option value="30">30 fps</option></select></label>
       <label class="check"><input id="shareLocation" type="checkbox"> Track this device's location while the camera is live</label>
      </div></section>
+     <section class="panel" id="thirdPartyPanel" hidden>
+      <header><h2>Third-party cameras</h2><p>Hikvision and other RTSP cameras. The address stays on the server.</p></header>
+      <form id="cameraForm" class="fields">
+       <label>Site<select id="cameraSite"></select></label>
+       <label>RTSP address<input id="cameraUrl" maxlength="300" autocomplete="off" spellcheck="false" placeholder="rtsp://user:password@camera-ip:554/Streaming/Channels/102"></label>
+       <p class="hint">Use the sub-stream for live inference. Hikvision channel 1 is usually <span class="mono">/Streaming/Channels/102</span>. Roboflow must be able to reach this address.</p>
+       <div class="row"><button type="submit">Save camera</button><button type="button" id="cameraClear">Remove camera</button></div>
+       <p id="cameraStatus" class="hint" role="status"></p>
+      </form>
+     </section>
      <section class="panel"><header><h2>Detection</h2></header><div class="fields">
       <label>Accuracy<select id="profile"><option value="fast">Fast: RF-DETR Nano</option><option value="balanced">Balanced: RF-DETR Small</option><option value="accurate">Accurate: RF-DETR Medium</option></select></label>
       <label>Region<select id="region"><option value="ap">Asia Pacific</option><option value="us">United States</option><option value="eu">Europe</option></select></label>

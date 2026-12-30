@@ -380,6 +380,31 @@ export async function loadProposals(pool) {
   }));
 }
 
+async function loadCameras(pool) {
+  const { rows } = await pool.query('SELECT site_id, rtsp_url FROM site_cameras');
+  return Object.fromEntries(rows.map((row) => [row.site_id, row.rtsp_url]));
+}
+
+async function saveCameras(pool, cameras) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('DELETE FROM site_cameras');
+    for (const [siteId, url] of Object.entries(cameras || {})) {
+      await client.query(
+        'INSERT INTO site_cameras (site_id, rtsp_url, updated_at) VALUES ($1, $2, now())',
+        [siteId, url]
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 async function loadUsers(pool) {
   const { rows } = await pool.query('SELECT name, role, password_hash FROM users ORDER BY name');
   return rows.map((row) => ({ name: row.name, role: row.role, hash: row.password_hash }));
@@ -413,6 +438,13 @@ async function seedIfEmpty(pool, dataDir, users = []) {
   }
   const existing = await pool.query('SELECT 1 FROM users LIMIT 1');
   if (!existing.rowCount && users.length) await saveUsers(pool, users);
+  const cameras = await pool.query('SELECT 1 FROM site_cameras LIMIT 1');
+  if (!cameras.rowCount) {
+    const fromDisk = readJson(dataDir, 'cameras', {});
+    if (fromDisk && typeof fromDisk === 'object' && !Array.isArray(fromDisk) && Object.keys(fromDisk).length) {
+      await saveCameras(pool, fromDisk);
+    }
+  }
 }
 
 export async function openPostgres(config) {
@@ -427,6 +459,7 @@ export async function openPostgres(config) {
   const usage = memoryDoc(await loadUsage(pool), (value) => saveUsage(pool, value));
   const proposals = await loadProposals(pool);
   const users = await loadUsers(pool);
+  const cameras = memoryDoc(await loadCameras(pool), (value) => saveCameras(pool, value));
   return {
     pool,
     sites,
@@ -436,8 +469,9 @@ export async function openPostgres(config) {
     usage,
     proposals,
     users,
+    cameras,
     async close() {
-      await Promise.all([sites.flush(), incidents.flush(), sessions.flush(), inferences.flush(), usage.flush()]);
+      await Promise.all([sites.flush(), incidents.flush(), sessions.flush(), inferences.flush(), usage.flush(), cameras.flush()]);
       await pool.end();
     }
   };
@@ -446,7 +480,7 @@ export async function openPostgres(config) {
 export function checkMigrationSql() {
   const sql = readdirSync(MIGRATIONS).filter((name) => name.endsWith('.sql')).sort()
     .map((name) => readFileSync(path.join(MIGRATIONS, name), 'utf8')).join('\n');
-  for (const table of ['sites', 'incidents', 'incident_timeline', 'incident_dispatches', 'sessions', 'session_samples', 'inferences', 'api_usage', 'chat_messages', 'chat_proposals', 'users']) {
+  for (const table of ['sites', 'incidents', 'incident_timeline', 'incident_dispatches', 'sessions', 'session_samples', 'inferences', 'api_usage', 'chat_messages', 'chat_proposals', 'users', 'site_cameras']) {
     if (!sql.includes(`CREATE TABLE ${table}`)) throw new Error(table);
   }
   if (sql.includes('timestamp ') || sql.includes('varchar(') || sql.includes(' serial')) throw new Error('types');

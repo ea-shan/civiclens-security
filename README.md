@@ -47,6 +47,20 @@ npm run add-user -- asha admin
 
 It asks for a password and prints an entry. Put it in `CIVICLENS_USERS`, with commas between people. Keep the quotes in a `.env` file, and leave them out in a hosting dashboard. Also set `SESSION_SECRET` to a long random value, for example from `openssl rand -hex 32`. Changing someone's password ends their sessions.
 
+## Third-party cameras
+
+CivicLens can run inference on a Hikvision or other RTSP camera, not only this device's webcam. The Hik-Connect or Hikvision phone app cannot be used as the video source. The camera itself must expose RTSP.
+
+1. Put the camera on the same network as the inference server, or give it a public address Roboflow can reach. A private `192.168...` address works only when `ROBOFLOW_SERVER_URL` points at a local inference server on that network.
+2. In the camera web page, enable RTSP. Default port is `554`.
+3. Create a dedicated camera user. Do not reuse the admin password if you can avoid it.
+4. Find the camera IP in the camera web page, SADP, or the Hikvision app device information.
+5. Build the address. Hikvision channel 1 main stream is `rtsp://USER:PASSWORD@CAMERA_IP:554/Streaming/Channels/101`. The lighter sub-stream is `.../102`. On an NVR, channel 3 sub-stream is `.../302`.
+6. Sign in to CivicLens as admin. Open **Settings → Third-party cameras**, pick the site, paste the address, and save.
+7. Open **Operations**, choose that site, set **Settings → Camera → Source** to **Fixed camera at the site**, then start the camera. Detections, scores and alerts run on that feed.
+
+The browser never receives the camera password. **Settings → Raw inference data** and the live detections panel show what the models found.
+
 ## Environment variables
 
 | Variable | Default | Purpose |
@@ -63,7 +77,7 @@ It asks for a password and prints an entry. Put it in `CIVICLENS_USERS`, with co
 | `DATA_DIR` | `./data` | Evidence pictures, and JSON storage when PostgreSQL is not set |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD` | none | PostgreSQL for sites, incidents, sessions, inferences, chat and API usage |
 | `RETENTION_DAYS` | `30` | Closed incidents are deleted after this |
-| `CAMERA_RTSP_<SITE>` | none | Fixed camera, such as `CAMERA_RTSP_CIRCLE_OFFICE=rtsp://...` |
+| `CAMERA_RTSP_<SITE>` | none | Optional default RTSP camera. Admins can also save one in Settings |
 | `DISPATCH_MODE` | log only | `live` allows messages to agencies |
 | `DISPATCH_WEBHOOK_<AGENCY>` | none | HTTPS address that receives incidents |
 | `DISPATCH_PHONE_<AGENCY>` | 112 and 108 | Number on the call button |

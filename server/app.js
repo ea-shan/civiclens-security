@@ -19,6 +19,19 @@ import { BadRequest, PROFILES, sessionPlan, workflowSummary } from './workflow.j
 
 const NODE_TTL_MS = 15000;
 const isJpeg = (buffer) => Buffer.isBuffer(buffer) && buffer.length > 100 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+const cleanRtsp = (value) => {
+  const url = typeof value === 'string' ? value.trim() : '';
+  return /^rtsps?:\/\/\S+$/i.test(url) && url.length <= 300 ? url : '';
+};
+const maskRtsp = (url) => {
+  try {
+    const parsed = new URL(url);
+    if (parsed.password) parsed.password = '***';
+    return parsed.toString();
+  } catch {
+    return 'rtsp://***';
+  }
+};
 
 function securityHeaders(config) {
   // Google Maps needs its own hosts plus 'unsafe-eval'. Without a key those stay closed.
@@ -114,12 +127,16 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
   const sessionDoc = store?.sessions || openDocument(config.dataDir, 'sessions', []);
   const inferDoc = store?.inferences || openDocument(config.dataDir, 'inferences', []);
   const usageDoc = store?.usage || openDocument(config.dataDir, 'usage', []);
+  const cameraDoc = store?.cameras || openDocument(config.dataDir, 'cameras', {});
   const sessions = createSessions(sessionDoc);
   const snaps = inferDoc.value;
   const usage = createUsage(usageDoc);
   const proposals = new Map((store?.proposals || []).map((item) => [item.id, item]));
   const agent = createAgent(config, fetcher);
   const sites = () => siteDoc.value;
+  const cameras = () => (cameraDoc.value && typeof cameraDoc.value === 'object' && !Array.isArray(cameraDoc.value) ? cameraDoc.value : {});
+  const rtspUrl = (siteId) => cameras()[siteId] || config.rtsp[siteId];
+  const rtspSites = () => [...new Set([...Object.keys(config.rtsp), ...Object.keys(cameras())])].filter((id) => rtspUrl(id));
   let turnAt = 0;
   let turnIce = null;
   let turnWait = null;
@@ -210,7 +227,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       agencies: config.agencies.map(({ webhook, ...agency }) => ({ ...agency, connected: Boolean(webhook) && config.dispatchLive })),
       dispatchLive: config.dispatchLive,
       profiles: PROFILES,
-      rtspSites: Object.keys(config.rtsp),
+      rtspSites: rtspSites(),
       capabilities: { inference: Boolean(config.roboflowKey), gemini: Boolean(config.geminiKey), visionModel: config.geminiVision, agent: Boolean(config.openrouterKey) },
       maps: { key: config.mapsKey, mapId: config.mapsId },
       storage: { durable: incidentDoc.durable, retentionDays: config.retentionDays, database: store ? 'postgresql' : 'json' }
@@ -239,14 +256,14 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     const request = wrtcParams?.workflowsParameters?.civiclens || {};
     try {
       const { workflow, config: plan } = sessionPlan(request, config.roboflowPlan);
-      const rtspUrl = request.rtspSite ? config.rtsp[request.rtspSite] : undefined;
-      if (request.rtspSite && !rtspUrl) return res.status(404).json({ error: 'That site has no fixed camera set up' });
+      const cameraUrl = request.rtspSite ? rtspUrl(request.rtspSite) : undefined;
+      if (request.rtspSite && !cameraUrl) return res.status(404).json({ error: 'That site has no fixed camera set up' });
       const client = roboflow || InferenceHTTPClient.init({ apiKey: config.roboflowKey, serverUrl: config.roboflowUrl });
       const iceServers = roboflow && !roboflow.fetchTurnConfig ? undefined : await cachedTurn();
       const answer = await client.initializeWebrtcWorker({
         offer: { sdp: offer.sdp, type: offer.type },
         ...workflow,
-        config: { ...plan, ...(rtspUrl ? { rtspUrl } : {}), ...(iceServers ? { iceServers } : {}) }
+        config: { ...plan, ...(cameraUrl ? { rtspUrl: cameraUrl } : {}), ...(iceServers ? { iceServers } : {}) }
       });
       usage.record({ provider: 'roboflow', action: 'stream', user: req.user.name, ok: true });
       res.json(answer);
@@ -336,6 +353,27 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     const node = nodes.get(req.site.id);
     if (!node?.frame || Date.now() - node.at > NODE_TTL_MS) return res.status(404).json({ error: 'No live picture' });
     res.type('image/jpeg').send(node.frame);
+  });
+  app.get('/api/cameras', ...admin, (req, res) => {
+    res.json({
+      cameras: rtspSites().map((siteId) => ({
+        siteId,
+        address: maskRtsp(rtspUrl(siteId)),
+        stored: Boolean(cameras()[siteId])
+      }))
+    });
+  });
+  app.put('/api/sites/:site/camera', ...admin, knownSite, json, (req, res) => {
+    const url = cleanRtsp(req.body?.rtspUrl);
+    if (!url) return res.status(400).json({ error: 'Enter an rtsp:// camera address' });
+    cameraDoc.save({ ...cameras(), [req.site.id]: url });
+    res.json({ camera: { siteId: req.site.id, address: maskRtsp(url), stored: true }, rtspSites: rtspSites() });
+  });
+  app.delete('/api/sites/:site/camera', ...admin, knownSite, (req, res) => {
+    const next = { ...cameras() };
+    delete next[req.site.id];
+    cameraDoc.save(next);
+    res.json({ ok: true, rtspSites: rtspSites() });
   });
   app.patch('/api/sites/:site', ...admin, knownSite, json, (req, res) => {
     const { change, error } = siteChange(req.body);
