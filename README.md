@@ -1,128 +1,156 @@
-# Roboflow inferencejs sample app (realtime video processing)
+# CivicLens
 
-## Overview
+CivicLens by **AgentiQ Technologies** is a live control room for traffic and civic safety in Golaghat district, Assam. It runs a phone, webcam or fixed camera through computer vision models, scores the scene, raises alerts, and lets operators hand incidents to police, ambulance, fire and other services.
 
-This is a sample application demonstrates how easy it is to integrate Roboflow's video capabilities in your own sloutions. 
+## Features
 
-It showcases how you can stream a video from your webcam through your custom computer vision workflows and display the result on your web application in realtime.
+- **Live detection with scores.** RF-DETR and four specialist models find road users, helmets, e-rickshaws, auto rickshaws and triple riding. Each object is tracked, and its class is settled by vote across frames.
+- **Traffic density and risk.** Both run from 0 to 100, and the dashboard shows what makes up the risk score.
+- **Alerts backed by evidence.** An alert needs a steady detection over several frames. It opens an incident with a picture, score and location.
+- **Dispatch.** Operators acknowledge, dispatch, resolve or dismiss. An alert that nobody acknowledges in time escalates. [Nothing is sent to an agency by default](#alerts-and-dispatch).
+- **AI scene check.** On request, Gemini looks at one still for accidents, fire, flooding and similar hazards. An operator decides whether to open an incident.
+- **Map.** Sites, live cameras and open incidents on Google Maps with live traffic, or OpenStreetMap without a key.
+- **Camera wall.** Any signed-in device can put a site live, and every other screen sees it.
+- **Commentary** in English, Hindi and Assamese, by Gemini or the browser's voice.
+- **Accounts.** Viewers watch, operators run cameras and incidents, admins also edit sites.
+- **Privacy view.** Blurs people and vehicles in the picture.
 
-## How to run
+### Known limits
 
-* add your Roboflow API key to the `.env` file
-* Optional: change `ROBOFLOW_SERVER_URL` to a different server url
-* `npm ci && npm run dev`
-* Open http://localhost:3000
+- Accuracy has not been measured on Golaghat roads. Test each site, then adjust the thresholds in `server/workflow.js` and the rules in `src/scene.js`.
+- The density and risk weights are planning values chosen for CivicLens. They are not an official traffic measure.
+- Speed is not detected. Passengers hidden from the camera are not counted.
+- Plate readings are unverified. Do not use one as proof on its own.
+- Dhansiri ghat, Mission Road, Dergaon bazaar and Bokakhat chariali have approximate map pins. An admin can set the real spot on the Map page.
 
+## Quick start
 
-## How to Integrate
-
-<div>
-  <a href="https://www.loom.com/share/48b7c442a69c49e081d0dbec49e1ab57">
-    <p>Video Streaming on the web with Roboflow - Watch Video</p>
-  </a>
-  <a href="https://www.loom.com/share/48b7c442a69c49e081d0dbec49e1ab57">
-    <img style="max-width:300px;" src="https://cdn.loom.com/sessions/thumbnails/48b7c442a69c49e081d0dbec49e1ab57-55cc349aea83cfd2-full-play.gif#t=0.1">
-  </a>
-</div>
-
-
-```
-Browser                    Your Server                 Roboflow API
-┌─────────┐               ┌──────────┐               ┌──────────┐
-│         │   WebRTC      │          │   WebRTC      │          │
-│ Client  │◄─────────────►│  Proxy   │◄─────────────►│ Serverless│
-│         │   Offer       │          │   + API Key   │          │
-└─────────┘               └──────────┘               └──────────┘
-```
-
-### 1. Install the client library
+You need Node.js 22.12 or later (production uses 24), a [Roboflow API key](https://app.roboflow.com/settings/api) and a camera.
 
 ```bash
-npm install @roboflow/inference-sdk
+git clone https://github.com/ea-shan/civiclens-security.git
+cd civiclens-security
+npm ci
+cp .env.example .env    # then set ROBOFLOW_API_KEY
+npm run dev
 ```
 
-### 2. Frontend: Connect to your webcam and start streaming
+Open <http://localhost:3000>. In development with no accounts set, everyone has admin access. Browsers only allow the camera on `localhost` or over HTTPS.
 
-```javascript
-import { connectors, webrtc, streams } from '@roboflow/inference-sdk';
+## Accounts
 
-// Define your workflow specification
-const workflowSpec = {
-  version: "1.0",
-  inputs: [{ type: "InferenceImage", name: "image" }],
-  steps: [
-    {
-      type: "roboflow_core/roboflow_instance_segmentation_model@v2",
-      name: "model",
-      images: "$inputs.image",
-      model_id: "your-model-id"
-    }
-  ],
-  outputs: [
-    {
-      type: "JsonField",
-      name: "output_image",
-      selector: "$steps.model.predictions"
-    }
-  ]
-};
+Production requires sign-in. **Until `CIVICLENS_USERS` is set, nobody can sign in to a production server.**
 
-// Create a connector pointing to your backend proxy
-const connector = connectors.withProxyUrl('/api/init-webrtc');
-
-// Start the stream
-const connection = await webrtc.useStream({
-  source: await streams.useCamera({ video: true, audio: false }),
-  connector: connector,
-  wrtcParams: {
-    workflowSpec: workflowSpec,
-    imageInputName: "image",
-    streamOutputNames: ["output_image"],
-    dataOutputNames: ["your_data_output"]  // Optional: for receiving data outputs
-  },
-  onData: (data) => {
-    // Handle data outputs from your workflow (e.g., detection counts, metrics)
-    console.log("Received data:", data);
-  }
-});
-
-// Display the processed video
-const remoteStream = await connection.remoteStream();
-videoElement.srcObject = remoteStream;
+```bash
+npm run add-user -- asha admin
 ```
 
-### 3. Backend: Create a proxy endpoint
+It asks for a password and prints an entry. Put it in `CIVICLENS_USERS`, with commas between people. Keep the quotes in a `.env` file, and leave them out in a hosting dashboard. Also set `SESSION_SECRET` to a long random value, for example from `openssl rand -hex 32`. Changing someone's password ends their sessions.
 
-Your backend needs to proxy the WebRTC initialization request to the Roboflow inference server while keeping your API key secure.
+## Environment variables
 
-```javascript
-import express from 'express';
-import { InferenceHTTPClient } from '@roboflow/inference-sdk';
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ROBOFLOW_API_KEY` | none | Runs the vision models. Cameras cannot start without it |
+| `ROBOFLOW_PLAN` | `webrtc-gpu-small` | Roboflow GPU size for streams |
+| `ROBOFLOW_SERVER_URL` | Roboflow's hosted server | Uses another inference server |
+| `CIVICLENS_USERS` | none | Accounts. Required in production |
+| `SESSION_SECRET` | random at each start | Signs session cookies. Required in production, or a restart signs everyone out |
+| `GOOGLE_MAPS_API_KEY` | none | Google Maps with live traffic |
+| `GOOGLE_MAPS_MAP_ID` | Google's demo ID | Your own map style |
+| `GEMINI_API_KEY` | none | Scene check and Gemini voice |
+| `GEMINI_VISION_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_VOICE` | `gemini-3.8-flash`, `gemini-3.8-flash-tts`, `Kore` | Gemini models and voice |
+| `DATA_DIR` | `./data` | Incidents, evidence pictures and site changes |
+| `RETENTION_DAYS` | `30` | Closed incidents are deleted after this |
+| `CAMERA_RTSP_<SITE>` | none | Fixed camera, such as `CAMERA_RTSP_CIRCLE_OFFICE=rtsp://...` |
+| `DISPATCH_MODE` | log only | `live` allows messages to agencies |
+| `DISPATCH_WEBHOOK_<AGENCY>` | none | HTTPS address that receives incidents |
+| `DISPATCH_PHONE_<AGENCY>` | 112 and 108 | Number on the call button |
+| `DISPATCH_SECRET` | none | Signs messages (`x-civiclens-signature`, HMAC-SHA256) |
+| `TRUST_PROXY` | `1` in production | Number of proxies in front of the server |
+| `PORT` | `3000` | Server port |
 
-const app = express();
-app.use(express.json());
+Site IDs are `DHANSIRI`, `MISSION_ROAD`, `CIRCLE_OFFICE`, `DEBRAJ_ROY`, `DERGAON` and `BOKAKHAT`. Agencies are `POLICE`, `AMBULANCE`, `FIRE`, `TRAFFIC`, `MUNICIPAL` and `FOREST`.
 
-app.post('/api/init-webrtc', async (req, res) => {
-  const { offer, wrtcParams } = req.body;
+The Google Maps key is visible in the browser, as every Maps key is. Turn on billing and the Maps JavaScript API, then [restrict the key](https://developers.google.com/maps/api-security-best-practices) to your site's address and to that API.
 
-  // Initialize client with your API key (stored securely on the server)
-  const client = InferenceHTTPClient.init({
-    apiKey: process.env.ROBOFLOW_API_KEY
-  });
+## Alerts and dispatch
 
-  // Forward the request to Roboflow
-  const answer = await client.initializeWebrtcWorker({
-    offer,
-    workflowSpec: wrtcParams.workflowSpec,
-    config: {
-      imageInputName: wrtcParams.imageInputName,
-      streamOutputNames: wrtcParams.streamOutputNames
-    }
-  });
+A detection never contacts anyone. An operator has to press **Dispatch** and confirm.
 
-  res.json(answer);
-});
+- **Log only (default).** The dispatch is written to the incident and marked "Logged, not sent". The call button shows the agency's number.
+- **Live.** With `DISPATCH_MODE=live` and a webhook for that agency, CivicLens posts the incident as JSON. A failed message leaves the incident open.
+
+Agree the process with each agency before turning on live dispatch. CivicLens does not replace calling 112.
+
+| Severity | Escalates if not acknowledged in |
+| --- | --- |
+| Critical | 1 minute |
+| High | 3 minutes |
+| Medium | 15 minutes |
+| Low | 1 hour |
+
+## Production
+
+```bash
+npm run build
+npm start
 ```
 
-That's it! Your frontend will now stream video through your custom workflows and display the processed results.
+`npm start` uses Unix syntax, so on Windows run it from WSL or Git Bash.
 
+Run **one** server process. Live state is in memory and incidents are JSON files in `DATA_DIR`, so put that folder on storage that survives a deployment. **Settings → System** shows whether the server can write to it.
+
+### Deploy to Wasmer
+
+The [`Anybuild`](Anybuild) file holds the build settings.
+
+1. In the Wasmer dashboard, open your app and go to **Settings → Git**. [Connect the GitHub repository](https://docs.wasmer.io/edge/git/wasmer-for-github) and choose the deployment branch.
+2. Go to **Settings → Secrets** and add `ROBOFLOW_API_KEY`, `CIVICLENS_USERS` and `SESSION_SECRET`, plus the optional ones you want.
+3. Attach [persistent storage](https://docs.wasmer.io/edge/guides/volumes/) and point `DATA_DIR` at it. Without it, a deployment can erase incidents.
+4. Push to the deployment branch, then check that `/api/health` shows `apiKeyConfigured` and `loginConfigured` as `true`.
+
+Secrets take effect on the [next deployment](https://wasmer.io/posts/securing-the-edge-introducing-secrets-in-wasmer-edge). Leave the install command in the dashboard empty. A custom one replaces the install step in `Anybuild`, and the build then cannot find `package.json`.
+
+## How it works
+
+The browser sends its connection offer to the server. The server builds the Roboflow workflow, adds the API key and starts the session. Video then travels directly between the browser and Roboflow over WebRTC, and detections come back with it. The browser scores them and reports incidents to the server, which shares them with every open screen.
+
+| Path | Contents |
+| --- | --- |
+| `server/app.js` | API routes, security headers, live updates |
+| `server/workflow.js` | The Roboflow workflow and its thresholds |
+| `server/incidents.js`, `server/dispatch.js` | Incident steps, escalation, dispatch |
+| `server/auth.js`, `server/config.js`, `server/store.js` | Accounts, settings, storage |
+| `server/sites.js`, `server/agencies.js` | Default sites, agencies and incident types |
+| `src/scene.js` | Scores and alert rules |
+| `src/app.js`, `src/incidents.js`, `src/lib/` | The control room |
+| `src/briefing.js` | Commentary in three languages |
+
+### Tests
+
+```bash
+npm test
+```
+
+## Privacy and security
+
+- Camera video goes to Roboflow. Scene check stills and commentary text go to Google when a Gemini key is set.
+- Evidence pictures show people. They are stored in `DATA_DIR`, need sign-in to view, and are deleted with their incident. The privacy view blurs new pictures, but Roboflow still receives the original video.
+- All routes except health and sign-in need an account. Requests are limited per person.
+- Tell the public that cameras are in use, and check your duties under India's data protection law before recording in public.
+
+## Models and credits
+
+The built-in workflow uses RF-DETR for general objects (Nano, Small or Medium, set by the accuracy choice) and OCR for text, plus these Roboflow Universe models, licensed CC BY 4.0:
+
+| Detects | Model | Validation mAP |
+| --- | --- | --- |
+| Helmets and number plates | [Helmet and no-helmet rider detection](https://universe.roboflow.com/gw-khadatkar-and-sv-wasule/helmet-and-no-helmet-rider-detection) | 97.3% |
+| Three riders on a bike | [Triple riding](https://universe.roboflow.com/suseendrakumars-workspace/triple-riding-model) | 94.9% |
+| E-rickshaws | [E-rickshaw detection](https://universe.roboflow.com/vit-hih6y/e-rickshaw-detection-yfgdc) | 97.5% |
+| Auto rickshaws | [Auto rickshaw](https://universe.roboflow.com/autorickshaw-detection/auto-rickshaw-9fpsm) | 85.1% |
+
+The scores are for the model versions pinned in `server/workflow.js`. They are the authors' own validation scores, not measurements on Golaghat roads. The helmet model has a newer version (6) on Roboflow with a different score.
+
+CivicLens started from Roboflow's inferencejs WebRTC sample app and uses the [`@roboflow/inference-sdk`](https://www.npmjs.com/package/@roboflow/inference-sdk) package.

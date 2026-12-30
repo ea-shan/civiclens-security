@@ -1,987 +1,195 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>CivicLens · Golaghat</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Outfit:wght@400;500;600&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            color-scheme: dark;
-            --bg: #10141a;
-            --accent: #c4a15a;
-            --accent-hover: #d4b56e;
-            --surface: #171c24;
-            --border: #2c3422;
-            --text: #e7e1d6;
-            --muted: #a39e93;
-            --online: #8ea884;
-        }
-        body {
-            margin: 0;
-            background: var(--bg);
-            color: var(--text);
-            font-family: Outfit, "Avenir Next", system-ui, sans-serif;
-        }
-        .container {
-            max-width: 1400px;
-            margin: 0 auto;
-            padding: 16px 24px;
-        }
-        .header {
-            margin-bottom: 20px;
-        }
-        h1 {
-            font-size: 24px;
-            margin: 12px 0 0;
-            letter-spacing: -0.03em;
-        }
-        .brand-place,
-        .brand-kicker {
-            margin: 2px 0 0;
-            color: var(--muted);
-            font-size: 13px;
-            letter-spacing: 0.04em;
-        }
-        
-        /* Main layout - video left (2/3), settings right (1/3) */
-        .main-layout {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 24px;
-        }
-        @media (min-width: 1024px) {
-            .main-layout {
-                grid-template-columns: 2fr 1fr;
-            }
-        }
-        .video-column {
-            order: 1;
-        }
-        .settings-column {
-            order: 2;
-        }
-        .video-column { order: 1; }
-        .settings-column { order: 2; }
-        
-        .controls {
-            display: flex;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 12px;
-            margin-bottom: 16px;
-        }
-        button {
-            appearance: none;
-            min-height: 44px;
-            padding: 10px 20px;
-            border-radius: 8px;
-            border: 0;
-            font-weight: 600;
-            cursor: pointer;
-            background: var(--accent);
-            color: #1a1408;
-            font-size: 14px;
-        }
-        button:hover:not(:disabled) {
-            background: var(--accent-hover);
-        }
-        button:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
-        button:focus-visible {
-            outline: 2px solid var(--accent-hover);
-            outline-offset: 2px;
-        }
-        button.ghost {
-            background: transparent;
-            color: var(--text);
-            border: 1px solid var(--border);
-        }
-        button.ghost:hover:not(:disabled) { background: var(--surface); }
-        button:active:not(:disabled) { transform: translateY(1px); }
-        #status {
-            font-family: ui-monospace, Monaco, Consolas, monospace;
-            font-size: 14px;
-            padding: 8px 12px;
-            background: var(--surface);
-            border-radius: 6px;
-        }
-
-        /* Config Panel */
-        .config-panel {
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            margin-bottom: 12px;
-            overflow: hidden;
-        }
-        .config-panel:last-child {
-            margin-bottom: 0;
-        }
-        .config-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 12px 16px;
-            cursor: pointer;
-            user-select: none;
-            font-weight: 600;
-            font-size: 14px;
-        }
-        .config-header:hover {
-            background: var(--border);
-        }
-        .config-header svg {
-            width: 20px;
-            height: 20px;
-            transition: transform 0.2s ease;
-        }
-        .config-panel.open .config-header svg {
-            transform: rotate(180deg);
-        }
-        .config-body {
-            display: none;
-            padding: 0 16px 16px;
-        }
-        .config-panel.open .config-body {
-            display: block;
-        }
-        .config-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 12px;
-        }
-        @media (min-width: 1024px) {
-            .settings-column .config-grid {
-                grid-template-columns: 1fr;
-            }
-            .settings-column .config-field.full-width {
-                grid-column: 1;
-            }
-        }
-        .config-field {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-        }
-        .config-field.full-width {
-            grid-column: 1 / -1;
-        }
-        .config-field label {
-            font-size: 12px;
-            font-weight: 500;
-            opacity: 0.7;
-        }
-        .config-field input {
-            padding: 10px 12px;
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            font-size: 14px;
-            background: transparent;
-            color: inherit;
-            font-family: ui-monospace, Monaco, Consolas, monospace;
-        }
-        .config-field input:focus {
-            outline: none;
-            border-color: var(--accent);
-            box-shadow: 0 0 0 3px rgba(196, 161, 90, 0.28);
-        }
-        .config-field input::placeholder {
-            opacity: 0.4;
-        }
-        .config-field select {
-            padding: 10px 12px;
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            font-size: 14px;
-            background: transparent;
-            color: inherit;
-            cursor: pointer;
-        }
-        .config-field select:focus {
-            outline: none;
-            border-color: var(--accent);
-            box-shadow: 0 0 0 3px rgba(196, 161, 90, 0.28);
-        }
-        .config-field select:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
-        .camera-caps {
-            font-size: 12px;
-            opacity: 0.6;
-            margin-top: 4px;
-            font-family: ui-monospace, Monaco, Consolas, monospace;
-        }
-        .camera-caps.loading {
-            color: var(--accent);
-        }
-        .config-section-title {
-            font-size: 11px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            opacity: 0.5;
-            margin: 16px 0 8px;
-            font-weight: 600;
-        }
-        .config-section-title:first-child {
-            margin-top: 0;
-        }
-
-        /* Tab bar */
-        .tab-bar {
-            display: flex;
-            gap: 0;
-            margin-bottom: 16px;
-            border-radius: 8px;
-            overflow: hidden;
-            border: 1px solid var(--border);
-        }
-        .tab-btn {
-            flex: 1;
-            padding: 10px 12px;
-            border: none;
-            background: transparent;
-            color: inherit;
-            font-size: 13px;
-            font-weight: 500;
-            cursor: pointer;
-            opacity: 0.6;
-            transition: all 0.15s ease;
-            border-radius: 0;
-        }
-        .tab-btn:hover {
-            opacity: 0.8;
-            background: var(--border);
-        }
-        .tab-btn.active {
-            opacity: 1;
-            background: var(--accent);
-            color: #1a1408;
-        }
-        .tab-content {
-            display: none;
-        }
-        .tab-content.active {
-            display: block;
-        }
-        .example-info {
-            font-size: 12px;
-            opacity: 0.7;
-            margin-bottom: 12px;
-            padding: 10px 12px;
-            background: var(--border);
-            border-radius: 6px;
-            line-height: 1.5;
-        }
-        .example-info code {
-            font-family: ui-monospace, Monaco, Consolas, monospace;
-            background: rgba(0,0,0,0.1);
-            padding: 1px 4px;
-            border-radius: 3px;
-        }
-
-        .wall-head {
-            display: flex;
-            justify-content: space-between;
-            gap: 16px;
-            align-items: baseline;
-            margin: 4px 0 12px;
-        }
-        .wall-head h2,
-        .workflow-card h2 {
-            margin: 0;
-            font-size: 16px;
-            font-weight: 600;
-            letter-spacing: -0.02em;
-        }
-        .wall-head p,
-        .workflow-card p,
-        .tile-meta {
-            margin: 0;
-            color: var(--muted);
-            font-size: 13px;
-            line-height: 1.5;
-        }
-        .wall-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 12px;
-        }
-        @media (min-width: 700px) {
-            .wall-grid { grid-template-columns: 1fr 1fr; }
-        }
-        @media (min-width: 1100px) {
-            .wall-grid { grid-template-columns: 1fr 1fr 1fr; }
-        }
-        .tile {
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            margin: 0;
-            padding: 10px;
-            text-align: left;
-            color: inherit;
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            cursor: pointer;
-            font: inherit;
-        }
-        .tile:hover { border-color: var(--accent); }
-        .tile:focus-visible {
-            outline: 2px solid var(--accent);
-            outline-offset: 2px;
-        }
-        .tile:active { border-color: var(--accent-hover); }
-        .tile-top {
-            display: flex;
-            justify-content: space-between;
-            gap: 8px;
-            align-items: center;
-        }
-        .tile-name {
-            font-size: 14px;
-            font-weight: 600;
-        }
-        .dot {
-            font-family: "IBM Plex Mono", ui-monospace, monospace;
-            font-size: 11px;
-            color: var(--muted);
-        }
-        .dot.on { color: var(--online); }
-        .stage {
-            position: relative;
-            aspect-ratio: 16 / 9;
-            background: #14181f;
-            border-radius: 8px;
-            overflow: hidden;
-        }
-        .stage-empty {
-            display: grid;
-            place-items: center;
-            gap: 6px;
-            color: var(--muted);
-            font-size: 13px;
-        }
-        .stage-empty svg { width: 28px; height: 28px; }
-        video {
-            width: 100%;
-            height: 100%;
-            display: block;
-            object-fit: cover;
-            background: #14181f;
-        }
-        /* ponytail: turns the picture only; the model still sees the camera's native orientation */
-        video[data-turn="90"],
-        video[data-turn="270"] {
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            width: calc(100% * 9 / 16);
-            height: calc(100% * 16 / 9);
-            max-width: none;
-        }
-        video[data-turn="90"] { transform: translate(-50%, -50%) rotate(90deg); }
-        video[data-turn="180"] { transform: rotate(180deg); }
-        video[data-turn="270"] { transform: translate(-50%, -50%) rotate(270deg); }
-        .enlarged-hint {
-            position: absolute;
-            inset: 0;
-            display: grid;
-            place-items: center;
-            margin: 0;
-            color: var(--muted);
-            font-size: 13px;
-        }
-        .enlarged-hint[hidden] { display: none; }
-        .workflow-card {
-            margin-top: 12px;
-            padding: 14px 16px;
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-        }
-        .workflow-card ul {
-            margin: 10px 0;
-            padding-left: 18px;
-            color: var(--text);
-            font-size: 14px;
-            line-height: 1.55;
-        }
-        .workflow-card a { color: var(--accent); }
-        #enlargeDialog {
-            width: min(1180px, calc(100vw - 32px));
-            max-height: calc(100dvh - 24px);
-            margin: auto;
-            padding: 0;
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            background: var(--surface);
-            color: var(--text);
-        }
-        #enlargeDialog::backdrop { background: rgba(16, 20, 26, 0.78); }
-        .enlarge-bar {
-            display: flex;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 12px;
-            align-items: center;
-            padding: 12px 14px;
-        }
-        .enlarge-actions {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-        .enlarge-bar h3 {
-            margin: 0;
-            font-size: 16px;
-        }
-        .enlarge-body {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) 300px;
-            border-top: 1px solid var(--border);
-            min-height: 0;
-        }
-        .enlarge-stage {
-            position: relative;
-            width: 100%;
-            aspect-ratio: 16 / 9;
-            overflow: hidden;
-            background: #14181f;
-        }
-        .enlarge-stage video { object-fit: contain; }
-        .enlarge-stage .stage-empty { height: 100%; }
-        #enlargeNote {
-            margin: 0;
-            padding: 12px 14px 14px;
-            color: var(--muted);
-            font-size: 13px;
-            line-height: 1.5;
-        }
-        .briefing {
-            padding: 14px 16px 16px;
-            border-left: 1px solid var(--border);
-            overflow: auto;
-            max-height: calc(100dvh - 88px);
-        }
-        .briefing-head {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-        }
-        #voiceToggle {
-            min-height: 44px;
-            padding: 8px 12px;
-        }
-        #voiceToggle[aria-pressed="false"] {
-            background: transparent;
-            color: var(--text);
-            border: 1px solid var(--border);
-        }
-        #briefingNow {
-            margin: 12px 0 0;
-            font-size: 18px;
-            line-height: 1.4;
-            letter-spacing: -0.02em;
-        }
-        .briefing-time {
-            margin: 4px 0 0;
-            color: var(--muted);
-            font-family: "IBM Plex Mono", ui-monospace, monospace;
-            font-size: 12px;
-        }
-        .briefing[data-speaking="true"] .briefing-time::after { content: " · speaking"; }
-        .briefing ul, .briefing ol {
-            list-style: none;
-            margin: 10px 0 0;
-            padding: 0;
-        }
-        .briefing li {
-            padding: 7px 0;
-            border-top: 1px solid var(--border);
-            font-size: 14px;
-            line-height: 1.45;
-        }
-        .briefing time {
-            display: block;
-            margin-bottom: 2px;
-            color: var(--muted);
-            font-family: "IBM Plex Mono", ui-monospace, monospace;
-            font-size: 12px;
-        }
-        .briefing-label {
-            margin: 16px 0 0;
-            color: var(--muted);
-            font-size: 12px;
-            letter-spacing: 0.04em;
-        }
-        .enlarge-stage:fullscreen {
-            width: 100vw;
-            height: 100vh;
-            aspect-ratio: auto;
-        }
-        .lang-row {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            margin-top: 12px;
-            font-size: 14px;
-        }
-        .lang-row select {
-            flex: 1;
-            min-height: 44px;
-            cursor: pointer;
-            padding: 0 10px;
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            background: var(--bg);
-            color: var(--text);
-            font: inherit;
-        }
-        .scene-card {
-            margin-top: 10px;
-            padding: 8px 10px;
-            border: 1px solid var(--border);
-            border-radius: 10px;
-        }
-        .scene-card[data-card="alerts"] { border-color: #c2683f; }
-        .scene-card h4 {
-            display: flex;
-            justify-content: space-between;
-            margin: 0;
-            font-size: 13px;
-            font-weight: 600;
-        }
-        .briefing .scene-card ul { margin-top: 4px; }
-        .briefing .scene-row {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .scene-row span { flex: 1; }
-        .scene-row small {
-            color: var(--muted);
-            font-family: "IBM Plex Mono", ui-monospace, monospace;
-        }
-        .scene-row[data-wrong="true"] span {
-            text-decoration: line-through;
-            color: var(--muted);
-        }
-        .scene-row button, .session-row button {
-            min-height: 44px;
-            padding: 4px 10px;
-            font-size: 13px;
-            cursor: pointer;
-        }
-        .briefing .session-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-        }
-        @media (max-width: 800px) {
-            .enlarge-body { grid-template-columns: 1fr; }
-            .briefing {
-                border-left: 0;
-                border-top: 1px solid var(--border);
-                max-height: 42dvh;
-            }
-        }
-        @media (prefers-reduced-motion: reduce) {
-            * { transition: none !important; }
-        }
-
-        /* Data Channel Preview */
-        .data-preview {
-            margin-top: 12px;
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            overflow: hidden;
-        }
-        .data-preview-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 8px 12px;
-            font-size: 12px;
-            font-weight: 600;
-            opacity: 0.7;
-            border-bottom: 1px solid var(--border);
-        }
-        .data-preview-header span {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-        .data-preview-badge {
-            font-size: 10px;
-            padding: 2px 6px;
-            background: var(--accent);
-            color: #1a1408;
-            border-radius: 4px;
-            font-weight: 600;
-        }
-        .data-preview-body {
-            padding: 10px 12px;
-            max-height: 150px;
-            overflow-y: auto;
-            font-family: ui-monospace, Monaco, Consolas, monospace;
-            font-size: 11px;
-            line-height: 1.5;
-            white-space: pre-wrap;
-            word-break: break-all;
-            color: inherit;
-            opacity: 0.8;
-        }
-        .data-preview-body:empty::before {
-            content: "Waiting for data...";
-            opacity: 0.4;
-            font-style: italic;
-        }
-
-        .info {
-            margin-top: 24px;
-            padding: 16px;
-            background: rgba(34, 197, 94, 0.08);
-            border-radius: 8px;
-            font-size: 14px;
-            line-height: 1.6;
-        }
-        @media (min-width: 1024px) {
-            .info {
-                margin-top: 20px;
-            }
-        }
-        .info h3 {
-            margin: 0 0 8px 0;
-            font-size: 16px;
-            color: #16a34a;
-        }
-        .info code {
-            background: rgba(0, 0, 0, 0.1);
-            padding: 2px 6px;
-            border-radius: 3px;
-            font-size: 13px;
-        }
-        .security-badge {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 6px 12px;
-            background: rgba(34, 197, 94, 0.15);
-            border-radius: 6px;
-            font-weight: 600;
-            color: #16a34a;
-            font-size: 13px;
-            margin-bottom: 12px;
-        }
-        .footer {
-            margin: 32px 0 20px;
-            text-align: center;
-            font-size: 12px;
-            opacity: 0.7;
-        }
-        .footer a {
-            color: var(--accent);
-            text-decoration: none;
-            font-family: ui-monospace, Monaco, Consolas, monospace;
-        }
-        .footer a:hover {
-            text-decoration: underline;
-        }
-    </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="CivicLens is a traffic and civic safety control room by AgentiQ Technologies.">
+  <meta name="theme-color" content="#0b3d91">
+  <title>CivicLens control room · AgentiQ Technologies</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <script type="module" src="./app.js"></script>
 </head>
 <body>
-    <div class="container">
-        <div class="header">
-            <h1>CivicLens</h1>
-            <p class="brand-place">Golaghat district</p>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <section id="login" class="login" hidden>
+    <form id="loginForm" class="login-card">
+      <div class="brand big"><img src="./favicon.svg" alt="" width="44" height="44"><div><strong>CivicLens</strong><span>by AgentiQ Technologies</span></div></div>
+      <h1>Sign in to the control room</h1>
+      <p id="loginSetup" class="notice" hidden>No operator accounts are set up on this server. An administrator needs to add <code>CIVICLENS_USERS</code>. The README has the steps.</p>
+      <label>Name<input id="loginName" autocomplete="username" required maxlength="40"></label>
+      <label>Password<input id="loginPassword" type="password" autocomplete="current-password" required maxlength="200"></label>
+      <p id="loginError" class="error" role="alert" hidden></p>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <div id="shell" hidden>
+    <header class="top">
+      <div class="brand"><img src="./favicon.svg" alt="" width="32" height="32"><div><strong>CivicLens</strong><span>AgentiQ Technologies</span></div></div>
+      <nav id="nav" aria-label="Sections">
+        <a href="#operations">Operations</a>
+        <a href="#incidents">Incidents <b id="navCount" class="count" hidden></b></a>
+        <a href="#map">Map</a>
+        <a href="#settings">Settings</a>
+      </nav>
+      <div class="top-end">
+        <span id="link" class="link" data-state="wait">Connecting</span>
+        <time id="clock" class="clock"></time>
+        <button id="soundBtn" class="icon-btn" type="button"></button>
+        <button id="themeBtn" class="icon-btn" type="button"></button>
+        <span id="who" class="who"></span>
+        <button id="signOut" class="quiet" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <div id="banner" class="banner" hidden></div>
+
+    <main id="main" tabindex="-1">
+      <!-- Operations -->
+      <section data-view="operations">
+        <h1 class="sr">Operations</h1>
+        <div id="metrics" class="metrics"></div>
+        <div class="ops">
+          <div class="ops-main">
+            <section class="panel live" aria-labelledby="liveTitle">
+              <header>
+                <div><h2 id="liveTitle">Live camera</h2><p id="liveStatus" role="status">Camera off</p></div>
+                <div class="row">
+                  <label class="inline">Site<select id="siteSelect"></select></label>
+                  <button id="startBtn" class="primary" type="button">Start camera</button>
+                  <button id="stopBtn" class="danger" type="button" hidden>Stop</button>
+                </div>
+              </header>
+              <div id="stage" class="stage" data-state="idle">
+                <video id="video" autoplay playsinline muted></video>
+                <img id="remote" alt="" hidden>
+                <div id="stageEmpty" class="stage-empty"></div>
+                <div class="stage-tags"><span id="stageLive" class="tag live-tag" hidden>LIVE</span><span id="stageSite" class="tag"></span><span id="stageFps" class="tag" hidden></span></div>
+              </div>
+              <div class="toolbar">
+                <div id="sceneMode" class="segment" role="group" aria-label="Scene"><button type="button" data-mode="traffic">Traffic</button><button type="button" data-mode="everyday">Everyday</button></div>
+                <button id="checkBtn" type="button">AI scene check</button>
+                <button id="reportBtn" type="button">Report incident</button>
+                <span class="grow"></span>
+                <button id="flipBtn" type="button">Front camera</button>
+                <button id="rotateBtn" type="button">Rotate</button>
+                <button id="fullBtn" type="button">Full screen</button>
+              </div>
+              <div id="sceneCheck" class="scene-check" hidden></div>
+            </section>
+
+            <section class="panel wall-panel" aria-labelledby="wallTitle">
+              <header><div><h2 id="wallTitle">Camera wall</h2><p>Golaghat district. A site goes live when any signed-in device starts its camera.</p></div></header>
+              <div id="wall" class="wall"></div>
+            </section>
+          </div>
+
+          <aside class="ops-side">
+            <section class="panel queue" aria-labelledby="queueTitle">
+              <header><div><h2 id="queueTitle">Alert queue</h2><p id="queueNote"></p></div><a href="#incidents">All incidents</a></header>
+              <ol id="queue" class="alerts"></ol>
+            </section>
+            <section class="panel" aria-labelledby="miniTitle">
+              <header><div><h2 id="miniTitle">Site map</h2><p id="miniNote"></p></div><a href="#map">Full map</a></header>
+              <div id="miniMap" class="map mini"></div>
+            </section>
+            <section class="panel" aria-labelledby="riskTitle">
+              <header><div><h2 id="riskTitle">Risk score</h2><p>What makes up the score right now</p></div></header>
+              <div id="risk"></div>
+            </section>
+          </aside>
         </div>
 
-        <div class="main-layout">
-            <!-- Video Column (Left on desktop, bottom on mobile) -->
-            <div class="video-column">
-                <div class="controls">
-                    <button id="startBtn">Start Camera</button>
-                    <button id="stopBtn" disabled>Stop</button>
-                    <button type="button" id="rotateBtn" class="ghost" aria-label="Rotate the picture 90 degrees">Rotate</button>
-                    <button type="button" id="flipBtn" class="ghost" aria-label="Switch to the front camera.">Front</button>
-                    <div id="status">Idle</div>
-                </div>
-
-                <div class="wall-head">
-                    <h2>CivicLens camera wall</h2>
-                    <p>Golaghat district. One webcam at Dhansiri ghat. The other displays stay off.</p>
-                </div>
-                <div class="wall-grid">
-                    <article class="tile" data-display="dhansiri" tabindex="0" role="button" aria-label="Enlarge Dhansiri ghat">
-                        <div class="tile-top">
-                            <span class="tile-name">Dhansiri ghat</span>
-                            <span class="dot" id="liveDot">Idle</span>
-                        </div>
-                        <div class="stage" id="liveStage">
-                            <video id="video" autoplay playsinline muted></video>
-                            <p class="enlarged-hint" id="enlargedHint" hidden>Showing in the large view</p>
-                        </div>
-                        <p class="tile-meta">Golaghat MB Ward 1 · live webcam</p>
-                    </article>
-                    <article class="tile" data-display="mission-road" tabindex="0" role="button" aria-label="Enlarge Mission Road">
-                        <div class="tile-top"><span class="tile-name">Mission Road</span><span class="dot">Off</span></div>
-                        <div class="stage stage-empty" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8h4l2-2h6l2 2h4v10H3z"/><circle cx="12" cy="13" r="3"/></svg><span>No live source</span></div>
-                        <p class="tile-meta">Golaghat MB Ward 4 · display slot</p>
-                    </article>
-                    <article class="tile" data-display="circle-office" tabindex="0" role="button" aria-label="Enlarge Circle Office">
-                        <div class="tile-top"><span class="tile-name">Circle Office</span><span class="dot">Off</span></div>
-                        <div class="stage stage-empty" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8h4l2-2h6l2 2h4v10H3z"/><circle cx="12" cy="13" r="3"/></svg><span>No live source</span></div>
-                        <p class="tile-meta">Golaghat MB Ward 8 · display slot</p>
-                    </article>
-                    <article class="tile" data-display="debraj-roy" tabindex="0" role="button" aria-label="Enlarge Debraj Roy College">
-                        <div class="tile-top"><span class="tile-name">Debraj Roy College</span><span class="dot">Off</span></div>
-                        <div class="stage stage-empty" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8h4l2-2h6l2 2h4v10H3z"/><circle cx="12" cy="13" r="3"/></svg><span>No live source</span></div>
-                        <p class="tile-meta">Golaghat MB Ward 9 · display slot</p>
-                    </article>
-                    <article class="tile" data-display="dergaon" tabindex="0" role="button" aria-label="Enlarge Dergaon bazaar">
-                        <div class="tile-top"><span class="tile-name">Dergaon bazaar</span><span class="dot">Off</span></div>
-                        <div class="stage stage-empty" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8h4l2-2h6l2 2h4v10H3z"/><circle cx="12" cy="13" r="3"/></svg><span>No live source</span></div>
-                        <p class="tile-meta">Dergaon · Golaghat district</p>
-                    </article>
-                    <article class="tile" data-display="bokakhat" tabindex="0" role="button" aria-label="Enlarge Bokakhat chariali">
-                        <div class="tile-top"><span class="tile-name">Bokakhat chariali</span><span class="dot">Off</span></div>
-                        <div class="stage stage-empty" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8h4l2-2h6l2 2h4v10H3z"/><circle cx="12" cy="13" r="3"/></svg><span>No live source</span></div>
-                        <p class="tile-meta">Bokakhat · Golaghat district</p>
-                    </article>
-                </div>
-
-                <section class="workflow-card" aria-labelledby="workflowHeading">
-                    <h2 id="workflowHeading">CivicLens street alerts</h2>
-                    <p id="workflowStatus">Start Camera runs these models on every frame. Everyday mode keeps helmets, cars, and plates off the picture. Switch Scene to Traffic when the camera faces a road. The first frames take a few seconds while the models load.</p>
-                    <ul>
-                        <li>Cars, trucks, buses, motorcycles, bicycles, people</li>
-                        <li>Rider with or without a helmet. <a href="https://universe.roboflow.com/gw-khadatkar-and-sv-wasule/helmet-and-no-helmet-rider-detection">Helmet model</a>, mAP 97%.</li>
-                        <li>Three people on one bike. <a href="https://universe.roboflow.com/suseendrakumars-workspace/triple-riding-model">Triple riding</a>, mAP 95%.</li>
-                        <li>E-rickshaw (toto) and auto rickshaw. <a href="https://universe.roboflow.com/vit-hih6y/e-rickshaw-detection-yfgdc">E-rickshaw</a>, mAP 97%. <a href="https://universe.roboflow.com/autorickshaw-detection/auto-rickshaw-9fpsm">Auto</a>, mAP 85%.</li>
-                        <li>Overcrowded e-rickshaw: more than five people inside one e-rickshaw box. Hidden passengers are missed.</li>
-                        <li>Number plate box only. The plate text is not read.</li>
-                        <li>A book, card, or page in view is read aloud.</li>
-                    </ul>
-                    <p>All models are from Roboflow Universe, CC BY 4.0. Tap Wrong on any card row to mark a bad identification; it is saved with the session and left out of the commentary. Speed is not detected. One frame cannot show overspeeding.</p>
-                </section>
-
-                <div class="data-preview">
-                    <div class="data-preview-header">
-                        <span>Data channel</span>
-                        <span class="data-preview-badge" id="dataCount">0</span>
-                    </div>
-                    <div class="data-preview-body" id="dataPreview"></div>
-                </div>
-            </div>
-
-            <!-- Settings Column (Right on desktop, top on mobile) -->
-            <div class="settings-column">
-                <!-- Workflow Settings Panel -->
-                <div class="config-panel open" id="workflowPanel">
-                    <div class="config-header" onclick="document.getElementById('workflowPanel').classList.toggle('open')">
-                        <span>Workflow settings</span>
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
-                        </svg>
-                    </div>
-                    <div class="config-body">
-                        <!-- Tab Bar -->
-                        <div class="tab-bar">
-                            <button type="button" class="tab-btn active" data-tab="example">Example (RF-DETR)</button>
-                            <button type="button" class="tab-btn" data-tab="custom">Custom Workflow</button>
-                        </div>
-
-                        <!-- Example Tab -->
-                        <div class="tab-content active" id="tab-example">
-                            <div class="example-info">
-                                Uses <code>rfdetr-nano</code> for object detection with bounding box visualization. No setup required.
-                            </div>
-                            <div class="config-section-title">I/O Mapping</div>
-                            <div class="config-grid">
-                            <div class="config-field full-width">
-                                <label for="exampleStreamOutput">Stream Output</label>
-                                <select id="exampleStreamOutput">
-                                    <option value="labels">Labels + Bounding Boxes</option>
-                                    <option value="blur">Blur Visualization</option>
-                                </select>
-                            </div>
-                            </div>
-                        </div>
-
-                        <!-- Custom Workflow Tab -->
-                        <div class="tab-content" id="tab-custom">
-                            <div class="config-section-title">Workflow</div>
-                            <div class="config-grid">
-                                <div class="config-field full-width">
-                                    <label for="workspaceName">Workspace Name</label>
-                                    <input type="text" id="workspaceName" value="FVz2GmFNsBQV6IvfysoisfumSj43">
-                                </div>
-                                <div class="config-field full-width">
-                                    <label for="workflowId">Workflow ID</label>
-                                    <input type="text" id="workflowId" value="civic-street-alerts-1796756560664">
-                                </div>
-                            </div>
-
-                            <div class="config-section-title">I/O Mapping</div>
-                            <div class="config-grid">
-                                <div class="config-field full-width">
-                                    <label for="imageInputName">Image Input Name</label>
-                                    <input type="text" id="imageInputName" placeholder="image" value="image">
-                                </div>
-                                <div class="config-field full-width">
-                                    <label for="streamOutputNames">Stream Output Names</label>
-                                    <input type="text" id="streamOutputNames" value="annotated">
-                                </div>
-                                <div class="config-field full-width">
-                                    <label for="dataOutputNames">Data Output Names</label>
-                                    <input type="text" id="dataOutputNames" value="alerts">
-                                </div>
-                            </div>
-                        </div>
-
-                    </div>
-                </div>
-
-                <!-- Stream Settings Panel -->
-                <div class="config-panel open" id="streamPanel">
-                    <div class="config-header" onclick="document.getElementById('streamPanel').classList.toggle('open')">
-                        <span>Stream settings</span>
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
-                        </svg>
-                    </div>
-                    <div class="config-body">
-                        <div class="config-section-title">Server</div>
-                        <div class="config-grid">
-                            <div class="config-field full-width">
-                                <label for="requestedRegion">Region</label>
-                                <select id="requestedRegion">
-                                    <option value="us">US</option>
-                                    <option value="eu">EU</option>
-                                    <option value="ap">AP</option>
-                                </select>
-                            </div>
-                            <div class="config-field full-width">
-                                <label for="requestedPlan">Plan</label>
-                                <select id="requestedPlan">
-                                    <option value="webrtc-gpu-small">GPU Small</option>
-                                </select>
-                            </div>
-                            <div class="config-field full-width">
-                                <label for="processingTimeout">Timeout</label>
-                                <select id="processingTimeout">
-                                    <option value="600">10 minutes</option>
-                                    <option value="3600">60 minutes</option>
-                                </select>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Camera Settings Panel -->
-                <div class="config-panel open" id="cameraPanel">
-                    <div class="config-header" onclick="document.getElementById('cameraPanel').classList.toggle('open')">
-                        <span>Camera settings</span>
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
-                        </svg>
-                    </div>
-                    <div class="config-body">
-                        <div class="config-section-title">Device</div>
-                        <div class="config-grid">
-                            <div class="config-field full-width">
-                                <label for="cameraSelect">Camera</label>
-                                <select id="cameraSelect" disabled>
-                                    <option value="">Loading cameras...</option>
-                                </select>
-                                <div class="camera-caps" id="cameraCaps"></div>
-                            </div>
-                        </div>
-
-                        <div class="config-section-title">Resolution & Frame Rate</div>
-                        <div class="config-grid">
-                            <div class="config-field">
-                                <label for="resolutionSelect">Resolution</label>
-                                <select id="resolutionSelect" disabled>
-                                    <option value="">Select camera first</option>
-                                </select>
-                            </div>
-                            <div class="config-field">
-                                <label for="fpsSelect">Frame Rate</label>
-                                <select id="fpsSelect" disabled>
-                                    <option value="">Select camera first</option>
-                                </select>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
+        <div class="thirds">
+          <section class="panel wide" aria-labelledby="aiTitle">
+            <header><div><h2 id="aiTitle">AI inference</h2><p id="aiNote"></p></div><span id="aiState" class="state" data-state="idle">Idle</span></header>
+            <div id="pipeline" class="pipeline"></div>
+            <div class="scroll-x"><table id="models"><thead><tr><th>Stage</th><th>Model</th><th>Threshold</th><th>In view</th><th>Mean score</th></tr></thead><tbody></tbody></table></div>
+          </section>
+          <section class="panel" aria-labelledby="detTitle">
+            <header><div><h2 id="detTitle">Detections and scores</h2><p>Mark a wrong one to drop it from scores and alerts</p></div></header>
+            <div id="detections" class="detections"></div>
+          </section>
         </div>
 
-        <footer class="footer">CivicLens · Golaghat district</footer>
-    </div>
-
-    <dialog id="enlargeDialog" aria-labelledby="enlargeTitle">
-        <div class="enlarge-bar">
-            <div>
-                <p class="brand-kicker">CivicLens</p>
-                <h3 id="enlargeTitle"></h3>
-            </div>
-            <div class="enlarge-actions">
-                <button type="button" id="enlargeRotate" class="ghost" aria-label="Rotate the picture 90 degrees">Rotate</button>
-                <button type="button" id="enlargeFlip" class="ghost" aria-label="Switch to the front camera.">Front</button>
-                <button type="button" id="enlargeFull" class="ghost">Full view</button>
-                <button type="button" id="enlargeClose">Close</button>
-            </div>
+        <div class="thirds even">
+          <section class="panel" aria-labelledby="trendTitle"><header><div><h2 id="trendTitle">Density and risk</h2><p>Last 15 minutes at this site, 0 to 100</p></div></header><div id="trend" class="chart"></div></section>
+          <section class="panel" aria-labelledby="mixTitle"><header><div><h2 id="mixTitle">Vehicles counted</h2><p>Each tracked vehicle once, this session</p></div></header><div id="mix"></div></section>
+          <section class="panel talk" aria-labelledby="talkTitle">
+            <header><div><h2 id="talkTitle">Commentary</h2><p id="voiceNote"></p></div>
+              <div class="row"><select id="langSelect" aria-label="Commentary language"><option value="en">English</option><option value="hi" lang="hi">हिन्दी</option><option value="as" lang="as">অসমীয়া</option></select><button id="voiceBtn" type="button" aria-pressed="false">Voice off</button></div></header>
+            <p id="now" class="now"></p>
+            <ol id="transcript" class="transcript"></ol>
+          </section>
         </div>
-        <div class="enlarge-body">
-            <div class="enlarge-main">
-                <div id="enlargeStage" class="enlarge-stage"></div>
-                <p id="enlargeNote"></p>
-            </div>
-            <aside class="briefing" aria-labelledby="briefingLabel">
-                <div class="briefing-head">
-                    <p id="briefingLabel" class="brand-kicker">Live inference</p>
-                    <button type="button" id="voiceToggle" aria-pressed="true">Voice on</button>
-                </div>
-                <div class="lang-row">
-                    <label for="sceneMode">Scene</label>
-                    <select id="sceneMode">
-                        <option value="normal">Everyday</option>
-                        <option value="traffic">Traffic</option>
-                    </select>
-                </div>
-                <p id="sceneNote" class="briefing-time"></p>
-                <div class="lang-row">
-                    <label for="voiceLang">Commentary</label>
-                    <select id="voiceLang">
-                        <option value="en">English</option>
-                        <option value="hi" lang="hi">हिन्दी</option>
-                        <option value="as" lang="as">অসমীয়া</option>
-                    </select>
-                </div>
-                <p id="voiceNote" class="briefing-time"></p>
-                <p id="briefingNow" aria-live="polite">Start the camera. Inference shows up here.</p>
-                <p id="briefingTime" class="briefing-time"></p>
-                <div id="briefingCards"></div>
-                <p class="briefing-label">Transcript</p>
-                <ol id="briefingLog"></ol>
-                <p class="briefing-label">Saved sessions</p>
-                <ol id="sessionList"></ol>
-            </aside>
-        </div>
-    </dialog>
+      </section>
 
-    <script type="module" src="./app.js"></script>
+      <!-- Incidents -->
+      <section data-view="incidents" hidden>
+        <div class="page-head"><div><h1>Incidents</h1><p id="incidentNote"></p></div><div class="row"><button id="reportBtn2" class="primary" type="button">Report incident</button><button id="exportBtn" type="button">Export CSV</button></div></div>
+        <div class="filters">
+          <label>Status<select id="filterStatus"><option value="open">Open</option><option value="all">All</option><option value="new">New</option><option value="acknowledged">Acknowledged</option><option value="dispatched">Dispatched</option><option value="resolved">Resolved</option><option value="dismissed">Dismissed</option></select></label>
+          <label>Severity<select id="filterSeverity"><option value="">Any</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label>
+          <label>Site<select id="filterSite"></select></label>
+        </div>
+        <div class="panel scroll-x"><table id="incidentTable"><thead><tr><th>Reference</th><th>Incident</th><th>Severity</th><th>Site</th><th>Score</th><th>Status</th><th>Opened</th></tr></thead><tbody></tbody></table></div>
+      </section>
+
+      <!-- Map -->
+      <section data-view="map" hidden>
+        <div class="page-head"><div><h1>Map</h1><p id="mapNote"></p></div>
+          <div class="row"><button id="mapAll" type="button">Show all sites</button><button id="mapTraffic" type="button" aria-pressed="true">Traffic layer</button><button id="mapEdit" type="button" aria-pressed="false">Move pins</button></div></div>
+        <div class="map-layout"><div id="bigMap" class="map"></div><ul id="siteList" class="site-list"></ul></div>
+      </section>
+
+      <!-- Settings -->
+      <section data-view="settings" hidden>
+        <div class="page-head"><div><h1>Settings</h1><p>Camera and alert choices are saved on this device. Sites are shared with everyone.</p></div></div>
+        <div class="settings">
+          <section class="panel"><header><h2>Camera</h2></header><div class="fields">
+            <label>Source<select id="sourceSelect"></select></label>
+            <label>Resolution<select id="resolution"><option value="1280x720">720p, recommended</option><option value="1920x1080">1080p, sharper for distant riders</option><option value="640x480">VGA, for slow networks</option></select></label>
+            <label>Frame rate<select id="fps"><option value="15">15 fps</option><option value="24">24 fps</option><option value="30">30 fps</option></select></label>
+            <label class="check"><input id="shareLocation" type="checkbox"> Track this device's location while the camera is live</label>
+          </div></section>
+          <section class="panel"><header><h2>Detection</h2></header><div class="fields">
+            <label>Accuracy<select id="profile"><option value="fast">Fast: RF-DETR Nano</option><option value="balanced">Balanced: RF-DETR Small</option><option value="accurate">Accurate: RF-DETR Medium</option></select></label>
+            <label>Region<select id="region"><option value="ap">Asia Pacific</option><option value="us">United States</option><option value="eu">Europe</option></select></label>
+            <label>Session length<select id="timeout"><option value="3600">60 minutes</option><option value="600">10 minutes</option></select></label>
+            <label class="check"><input id="privacy" type="checkbox"> Blur people and vehicles in the picture</label>
+            <label class="check"><input id="plates" type="checkbox"> Read number plates in Traffic mode. Treat each reading as unverified</label>
+            <label class="check"><input id="custom" type="checkbox"> Use my own Roboflow workflow</label>
+            <div id="customFields" class="fields sub" hidden>
+              <label>Workspace<input id="cWorkspace" maxlength="100"></label><label>Workflow ID<input id="cWorkflow" maxlength="100"></label>
+              <label>Image input<input id="cInput" maxlength="100"></label><label>Video output<input id="cStream" maxlength="100"></label>
+              <label>Data outputs, comma separated<input id="cData" maxlength="300"></label>
+            </div>
+            <p class="hint">Changes apply the next time the camera starts.</p>
+          </div></section>
+          <section class="panel"><header><h2>Alert rules</h2></header><div id="rules" class="fields"></div></section>
+          <section class="panel"><header><h2>Agencies</h2></header><div id="agencies"></div></section>
+          <section class="panel span2"><header><h2>Sites</h2></header><div id="siteForms"></div></section>
+          <section class="panel"><header><h2>Saved sessions</h2></header><ol id="sessions" class="sessions"></ol></section>
+          <section class="panel"><header><div><h2>Raw inference data</h2><p id="rawCount">No frames yet</p></div></header><pre id="raw" tabindex="0"></pre></section>
+          <section class="panel"><header><h2>System</h2></header><dl id="system" class="system"></dl></section>
+        </div>
+      </section>
+    </main>
+    <footer>CivicLens by AgentiQ Technologies · Golaghat district, Assam</footer>
+  </div>
+
+  <dialog id="drawer" class="drawer" aria-labelledby="drawerTitle"></dialog>
+  <dialog id="reportDialog" class="modal" aria-labelledby="reportTitle">
+    <form id="reportForm" method="dialog">
+      <h2 id="reportTitle">Report an incident</h2>
+      <label>What happened<select id="reportType"></select></label>
+      <label>Site<select id="reportSite"></select></label>
+      <label>Severity<select id="reportSeverity"></select></label>
+      <label>Details<textarea id="reportText" rows="3" maxlength="400"></textarea></label>
+      <div class="row end"><button type="button" id="reportCancel">Cancel</button><button class="primary" type="submit">Open incident</button></div>
+    </form>
+  </dialog>
+  <p id="toast" class="toast" role="status" hidden></p>
 </body>
 </html>

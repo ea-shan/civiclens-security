@@ -1,1335 +1,985 @@
-/**
- * Roboflow WebRTC Secure Streaming - Frontend
- *
- * This example uses connectors.withProxyUrl() to keep your API key secure.
- * All communication with Roboflow is proxied through the backend server.
- */
+import "./styles.css";
+import { canonicalName, describeInference, GROUPS, inferencePayload, nextLines } from "./briefing.js";
+import { DEFAULT_RULES, readText, RISK_WORD, riskLevel, RULES, SceneEngine } from "./scene.js";
+import { loadSessions, newSession, record, saveSession } from "./sessions.js";
+import { api, settings, whenSignedOut } from "./lib/api.js";
+import { classBars, trendChart } from "./lib/charts.js";
+import { $, ago, clock, dateTime, el, icon, percent, setText, toast } from "./lib/dom.js";
+import { LiveCamera, listCameras, still } from "./lib/live.js";
+import { SiteMap } from "./lib/map.js";
+import { Commentator } from "./lib/voice.js";
+import { closeIncident, incidentBadges, renderIncident, SEVERITY_ORDER } from "./incidents.js";
 
-import { connectors, webrtc, streams } from '@roboflow/inference-sdk';
-import { decodeInferenceMessage, describeInference, inferencePayload, nextLines, speechLine } from './briefing.js';
-import { loadSessions, newSession, record, saveSession } from './sessions.js';
-
-// Get DOM elements
-const startBtn = document.getElementById("startBtn");
-const stopBtn = document.getElementById("stopBtn");
-const statusEl = document.getElementById("status");
-const videoEl = document.getElementById("video");
-const dataPreviewEl = document.getElementById("dataPreview");
-const dataCountEl = document.getElementById("dataCount");
-
-// Data channel message counter
-let dataMessageCount = 0;
-
-// Config inputs - Workflow (Custom tab)
-const configInputs = {
-  workspaceName: document.getElementById("workspaceName"),
-  workflowId: document.getElementById("workflowId"),
-  imageInputName: document.getElementById("imageInputName"),
-  streamOutputNames: document.getElementById("streamOutputNames"),
-  dataOutputNames: document.getElementById("dataOutputNames")
+const DEFAULTS = {
+  site: "dhansiri", mode: "traffic", profile: "balanced", region: "ap", timeout: 3600, privacy: false, plates: false,
+  resolution: "1280x720", fps: 24, source: "", facing: "", shareLocation: true, sound: true, voice: false, lang: "en", turn: 0,
+  rules: DEFAULT_RULES,
+  custom: { on: false, workspaceName: "", workflowId: "", imageInputName: "image", streamOutputNames: "output_image", dataOutputNames: "predictions" }
 };
+const saved = settings.read("prefs", {});
+const prefs = { ...DEFAULTS, ...saved, rules: { ...DEFAULT_RULES, ...saved.rules }, custom: { ...DEFAULTS.custom, ...saved.custom } };
+const savePrefs = () => settings.write("prefs", prefs);
 
-// Config inputs - Example tab
-const exampleInputs = {
-  streamOutput: document.getElementById("exampleStreamOutput")
+const state = { user: null, sites: [], incidents: [], nodes: new Map(), agencies: [], incidentTypes: {}, capabilities: {}, rtspSites: [], maps: {} };
+const OPEN = new Set(["new", "acknowledged", "dispatched"]);
+const site = (id = prefs.site) => state.sites.find((item) => item.id === id) || state.sites[0];
+const canOperate = () => state.user?.role !== "viewer";
+
+// ---- This device's camera run
+const run = {
+  site: null, session: null, view: null, errors: [], frames: 0, startedAt: 0, firstFrameAt: 0, fps: 0, rtt: null, dirty: false,
+  position: null, trail: [], watch: null, ignored: new Set(), speech: {}, lines: [], models: [], payload: null, mode: "traffic", lastReport: 0
 };
+const history = new Map();
+let engine = new SceneEngine();
+let map = null;
+const voice = new Commentator({
+  onLine: (line) => { $("now").dataset.speaking = String(Boolean(line)); },
+  onNote: (note) => setText($("voiceNote"), note)
+});
 
-// Config inputs - Server settings
-const serverInputs = {
-  requestedRegion: document.getElementById("requestedRegion"),
-  requestedPlan: document.getElementById("requestedPlan"),
-  processingTimeout: document.getElementById("processingTimeout")
-};
-
-// Tab elements
-const tabBtns = document.querySelectorAll(".tab-btn");
-const tabContents = document.querySelectorAll(".tab-content");
-
-// Current workflow mode: "example" or "custom"
-let workflowMode = "example";
-
-// Config inputs - Camera
-const cameraInputs = {
-  cameraSelect: document.getElementById("cameraSelect"),
-  resolutionSelect: document.getElementById("resolutionSelect"),
-  fpsSelect: document.getElementById("fpsSelect"),
-  cameraCaps: document.getElementById("cameraCaps")
-};
-
-// Track active connection
-let activeConnection = null;
-
-// Store camera capabilities
-let cameraCapabilities = null;
-
-/**
- * Get server configuration
- */
-function getServerConfig() {
-  return {
-    requestedRegion: serverInputs.requestedRegion?.value || "us",
-    requestedPlan: serverInputs.requestedPlan?.value || "webrtc-gpu-small",
-    processingTimeout: parseInt(serverInputs.processingTimeout?.value) || 600
-  };
+function addHistory(siteId, metrics, at = Date.now()) {
+  const points = history.get(siteId) || [];
+  if (points.length && at - points.at(-1).at < 5000) return;
+  points.push({ at, density: Math.round(metrics.density), risk: Math.round(metrics.risk) });
+  while (points.length && at - points[0].at > 15 * 60000) points.shift();
+  history.set(siteId, points);
 }
 
-/**
- * Get current workflow configuration based on selected mode
- */
-function getConfig() {
-  const serverConfig = getServerConfig();
-  
-  if (workflowMode === "example") {
-    const streamOutput = exampleInputs.streamOutput?.value || "labels";
-    return {
-      mode: "example",
-      workflowSpec: WORKFLOW_SPEC,
-      imageInputName: "image",
-      streamOutputNames: [sceneMode === "traffic" ? streamOutput : "everyday"],
-      dataOutputNames: sceneMode === "traffic"
-        ? ["predictions", "count", "text", "helmets", "totos", "autos", "riders"]
-        : ["predictions", "count", "text"],
-      ...serverConfig
-    };
-  } else {
-    const workspaceName = configInputs.workspaceName?.value?.trim();
-    const workflowId = configInputs.workflowId?.value?.trim();
-    
-    if (!workspaceName || !workflowId) {
-      throw new Error("Please enter both Workspace Name and Workflow ID");
+const camera = new LiveCamera({
+  onFrame(message) {
+    const errors = Array.isArray(message?.errors) ? message.errors.filter(Boolean).map(String) : [];
+    if (errors.length) run.errors = errors;
+    const payload = inferencePayload(message);
+    if (!payload || typeof payload !== "object") return;
+    run.firstFrameAt ||= Date.now();
+    run.frames += 1;
+    run.fps = message?.video_metadata?.measured_fps || run.fps;
+    run.payload = payload;
+    readFrame(payload);
+  },
+  onState(next, text) {
+    $("stage").dataset.state = next;
+    run.status = text;
+    setText($("liveStatus"), text);
+    if (next === "lost" || next === "error") {
+      endRun();
+      toast(text, "error");
     }
-    
-    return {
-      mode: "custom",
-      workspaceName,
-      workflowId,
-      imageInputName: configInputs.imageInputName?.value?.trim() || "image",
-      streamOutputNames: (configInputs.streamOutputNames?.value?.trim() || "output_image")
-        .split(",").map(s => s.trim()).filter(Boolean),
-      dataOutputNames: (configInputs.dataOutputNames?.value?.trim() || "predictions")
-        .split(",").map(s => s.trim()).filter(Boolean),
-      ...serverConfig
-    };
+    paintStage();
+    paintInference();
   }
-}
+});
 
-/**
- * Switch workflow tab
- */
-function switchTab(tabName) {
-  workflowMode = tabName;
-  tabBtns.forEach(btn => btn.classList.toggle("active", btn.dataset.tab === tabName));
-  tabContents.forEach(content => content.classList.toggle("active", content.id === `tab-${tabName}`));
-}
-
-/**
- * Get current camera configuration from form inputs
- */
-function getCameraConfig() {
-  const resolution = cameraInputs.resolutionSelect?.value?.split("x") || [];
-  const fps = parseInt(cameraInputs.fpsSelect?.value) || 30;
-  
-  return {
-    deviceId: face ? undefined : (cameraInputs.cameraSelect?.value || undefined),
-    facingMode: face || undefined,
-    width: resolution[0] ? parseInt(resolution[0]) : 640,
-    height: resolution[1] ? parseInt(resolution[1]) : 480,
-    frameRate: fps
-  };
-}
-
-/**
- * Enumerate available video input devices (cameras)
- */
-async function enumerateCameras() {
-  try {
-  const tempStream = await navigator.mediaDevices.getUserMedia({ video: true });
-    tempStream.getTracks().forEach(track => track.stop());
-    
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const cameras = devices.filter(device => device.kind === "videoinput");
-    
-    console.log("[Camera] Found devices:", cameras);
-    
-    cameraInputs.cameraSelect.innerHTML = "";
-    
-    if (cameras.length === 0) {
-      cameraInputs.cameraSelect.innerHTML = '<option value="">No cameras found</option>';
-      return;
-    }
-    
-    cameras.forEach((camera, index) => {
-      const option = document.createElement("option");
-      option.value = camera.deviceId;
-      option.textContent = camera.label || `Camera ${index + 1}`;
-      cameraInputs.cameraSelect.appendChild(option);
-    });
-    
-    cameraInputs.cameraSelect.disabled = false;
-    
-    if (cameras.length > 0) {
-      await getCameraCapabilities(cameras[0].deviceId);
-    }
-    
-  } catch (err) {
-    console.error("[Camera] Failed to enumerate devices:", err);
-    cameraInputs.cameraSelect.innerHTML = '<option value="">Camera access denied</option>';
-    cameraInputs.cameraCaps.textContent = "Grant camera permission to see available devices";
-  }
-}
-
-/**
- * Get capabilities (resolutions, frame rates) for a specific camera
- */
-async function getCameraCapabilities(deviceId) {
-  cameraInputs.cameraCaps.textContent = "Detecting capabilities...";
-  cameraInputs.cameraCaps.classList.add("loading");
-  cameraInputs.resolutionSelect.disabled = true;
-  cameraInputs.fpsSelect.disabled = true;
-  
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { deviceId: { exact: deviceId } }
-    });
-    
-    const track = stream.getVideoTracks()[0];
-    const capabilities = track.getCapabilities();
-    const settings = track.getSettings();
-    
-    console.log("[Camera] Capabilities:", capabilities);
-    console.log("[Camera] Current settings:", settings);
-    
-    cameraCapabilities = capabilities;
-    stream.getTracks().forEach(t => t.stop());
-    
-    populateResolutions(capabilities, settings);
-    populateFrameRates(capabilities, settings);
-    
-    const summary = [];
-    if (capabilities.width && capabilities.height) {
-      summary.push(`${capabilities.width.min}×${capabilities.height.min} - ${capabilities.width.max}×${capabilities.height.max}`);
-    }
-    if (capabilities.frameRate) {
-      summary.push(`${capabilities.frameRate.min}-${capabilities.frameRate.max} fps`);
-    }
-    cameraInputs.cameraCaps.textContent = summary.join(" • ") || "Capabilities detected";
-    cameraInputs.cameraCaps.classList.remove("loading");
-  } catch (err) {
-    console.error("[Camera] Failed to get capabilities:", err);
-    cameraInputs.cameraCaps.textContent = "Failed to detect capabilities";
-    cameraInputs.cameraCaps.classList.remove("loading");
-    setDefaultCameraOptions();
-  }
-}
-
-/**
- * Generate common resolutions within camera capabilities
- */
-function populateResolutions(capabilities, currentSettings) {
-  const commonResolutions = [
-    { w: 3840, h: 2160, label: "4K (3840×2160)" },
-    { w: 2560, h: 1440, label: "QHD (2560×1440)" },
-    { w: 1920, h: 1080, label: "1080p (1920×1080)" },
-    { w: 1280, h: 720, label: "720p (1280×720)" },
-    { w: 854, h: 480, label: "480p (854×480)" },
-    { w: 640, h: 480, label: "VGA (640×480)" },
-    { w: 640, h: 360, label: "360p (640×360)" },
-    { w: 320, h: 240, label: "QVGA (320×240)" }
-  ];
-  
-  cameraInputs.resolutionSelect.innerHTML = "";
-  
-  const maxW = capabilities.width?.max || 1920;
-  const maxH = capabilities.height?.max || 1080;
-  const minW = capabilities.width?.min || 320;
-  const minH = capabilities.height?.min || 240;
-  
-  const availableResolutions = commonResolutions.filter(
-    res => res.w >= minW && res.w <= maxW && res.h >= minH && res.h <= maxH
+function readFrame(payload) {
+  const view = engine.read(payload, { ignored: run.ignored });
+  run.view = view;
+  run.dirty = true;
+  addHistory(run.site, view.metrics);
+  view.alerts.forEach(raiseAlert);
+  const brief = describeInference(
+    { found: view.detections.map(({ name, ...rest }) => ({ class: name, ...rest })), text: readText(payload) },
+    site(run.site).name, { lang: prefs.lang, mode: run.mode === "traffic" ? "traffic" : "normal" }
   );
-  
-  const maxIsStandard = availableResolutions.some(r => r.w === maxW && r.h === maxH);
-  if (!maxIsStandard && maxW && maxH) {
-    availableResolutions.unshift({ w: maxW, h: maxH, label: `Max (${maxW}×${maxH})` });
-  }
-  
-  if (availableResolutions.length === 0) {
-    availableResolutions.push({ w: 640, h: 480, label: "VGA (640×480)" });
-  }
-  
-  availableResolutions.forEach(res => {
-    const option = document.createElement("option");
-    option.value = `${res.w}x${res.h}`;
-    option.textContent = res.label;
-    cameraInputs.resolutionSelect.appendChild(option);
-  });
-  
-  const currentRes = `${currentSettings.width}x${currentSettings.height}`;
-  const hasCurrentRes = availableResolutions.some(r => `${r.w}x${r.h}` === currentRes);
-  
-  if (hasCurrentRes) {
-    cameraInputs.resolutionSelect.value = currentRes;
-  } else {
-    const default720 = availableResolutions.find(r => r.w === 1280 && r.h === 720);
-    if (default720) {
-      cameraInputs.resolutionSelect.value = "1280x720";
-    }
-  }
-  
-  cameraInputs.resolutionSelect.disabled = false;
-}
-
-/**
- * Generate frame rate options within camera capabilities
- */
-function populateFrameRates(capabilities, currentSettings) {
-  const commonFps = [60, 30, 24, 15, 10];
-  
-  cameraInputs.fpsSelect.innerHTML = "";
-  
-  const maxFps = capabilities.frameRate?.max || 30;
-  const minFps = capabilities.frameRate?.min || 1;
-  
-  const availableFps = commonFps.filter(fps => fps >= minFps && fps <= maxFps);
-  
-  if (!availableFps.includes(Math.floor(maxFps)) && maxFps > 0) {
-    availableFps.unshift(Math.floor(maxFps));
-  }
-  availableFps.sort((a, b) => b - a);
-  
-  if (availableFps.length === 0) {
-    availableFps.push(30);
-  }
-  
-  availableFps.forEach(fps => {
-    const option = document.createElement("option");
-    option.value = fps;
-    option.textContent = `${fps} fps`;
-    cameraInputs.fpsSelect.appendChild(option);
-  });
-  
-  const currentFps = Math.round(currentSettings.frameRate);
-  if (availableFps.includes(currentFps)) {
-    cameraInputs.fpsSelect.value = currentFps;
-  } else if (availableFps.includes(30)) {
-    cameraInputs.fpsSelect.value = 30;
-  }
-  
-  cameraInputs.fpsSelect.disabled = false;
-}
-
-/**
- * Set default camera options when capabilities can't be detected
- */
-function setDefaultCameraOptions() {
-  cameraInputs.resolutionSelect.innerHTML = `
-    <option value="1920x1080">1080p (1920×1080)</option>
-    <option value="1280x720" selected>720p (1280×720)</option>
-    <option value="640x480">VGA (640×480)</option>
-  `;
-  cameraInputs.fpsSelect.innerHTML = `
-    <option value="30" selected>30 fps</option>
-    <option value="24">24 fps</option>
-    <option value="15">15 fps</option>
-  `;
-  cameraInputs.resolutionSelect.disabled = false;
-  cameraInputs.fpsSelect.disabled = false;
-}
-
-// Workflow specification for object detection demo
-const WORKFLOW_SPEC = {
-  "version": "1.0",
-  "inputs": [
-    {
-      "type": "InferenceImage",
-      "name": "image"
-    }
-  ],
-  "steps": [
-    {
-      "type": "roboflow_core/roboflow_object_detection_model@v2",
-      "name": "model",
-      "images": "$inputs.image",
-      "model_id": "rfdetr-nano"
-    },
-    {
-      "type": "roboflow_core/blur_visualization@v1",
-      "name": "blur_visualization",
-      "image": "$inputs.image",
-      "predictions": "$steps.model.predictions"
-    },
-    {
-      "type": "roboflow_core/bounding_box_visualization@v1",
-      "name": "bounding_box_visualization",
-      "image": "$inputs.image",
-      "predictions": "$steps.model.predictions"
-    },
-    {
-      "type": "roboflow_core/label_visualization@v1",
-      "name": "label_visualization",
-      "image": "$steps.bounding_box_visualization.image",
-      "predictions": "$steps.model.predictions"
-    },
-    // Universe models, CC BY 4.0. Validation mAP: helmet 97.3, e-rickshaw 97.5, auto 85.1, triple riding 94.9.
-    ...[
-      ["helmet", "helmet-and-no-helmet-rider-detection/5"],
-      ["toto", "e-rickshaw-detection-yfgdc/1"],
-      ["auto", "auto-rickshaw-9fpsm/3"],
-      ["rider", "triple-riding-model/3"]
-    ].flatMap(([name, modelId], index, list) => [
-      {
-        "type": "roboflow_core/roboflow_object_detection_model@v2",
-        "name": name,
-        "images": "$inputs.image",
-        "model_id": modelId,
-        "confidence": 0.5
-      },
-      {
-        "type": "roboflow_core/bounding_box_visualization@v1",
-        "name": `${name}_boxes`,
-        "image": index ? `$steps.${list[index - 1][0]}_labels.image` : "$steps.label_visualization.image",
-        "predictions": `$steps.${name}.predictions`
-      },
-      {
-        "type": "roboflow_core/label_visualization@v1",
-        "name": `${name}_labels`,
-        "image": `$steps.${name}_boxes.image`,
-        "predictions": `$steps.${name}.predictions`
+  const plan = nextLines(run.speech, brief);
+  run.speech = plan.memory;
+  // A busy road changes every frame. One scene line per 4 seconds is enough to read or hear.
+  for (const line of plan.lines) {
+    if (line.kind === "scene") {
+      if (Date.now() - run.lastReport < 4000) {
+        run.speech.scene = "";
+        continue;
       }
-    ]),
-    {
-      "type": "roboflow_core/property_definition@v1",
-      "name": "property_definition",
-      "data": "$steps.model.predictions",
-      "operations": [
-        { "type": "SequenceLength" }
-      ]
-    },
-    {
-      "type": "roboflow_core/ocr_model@v1",
-      "name": "ocr",
-      "images": "$inputs.image"
+      if (run.lines[0]?.text === line.text) continue;
+      run.lastReport = Date.now();
     }
-  ],
-  "outputs": [
-    {
-      "type": "JsonField",
-      "name": "blur",
-      "coordinates_system": "own",
-      "selector": "$steps.blur_visualization.image"
-    },
-    {
-      "type": "JsonField",
-      "name": "everyday",
-      "coordinates_system": "own",
-      "selector": "$steps.label_visualization.image"
-    },
-    {
-      "type": "JsonField",
-      "name": "labels",
-      "coordinates_system": "own",
-      "selector": "$steps.rider_labels.image"
-    },
-    {
-      "type": "JsonField",
-      "name": "predictions",
-      "coordinates_system": "own",
-      "selector": "$steps.model.predictions"
-    },
-    {
-      "type": "JsonField",
-      "name": "count",
-      "coordinates_system": "own",
-      "selector": "$steps.property_definition.output"
-    },
-    {
-      "type": "JsonField",
-      "name": "text",
-      "coordinates_system": "own",
-      "selector": "$steps.ocr.result"
-    },
-    ...["helmet", "toto", "auto", "rider"].map((name) => ({
-      "type": "JsonField",
-      "name": `${name}s`,
-      "coordinates_system": "own",
-      "selector": `$steps.${name}.predictions`
-    }))
-  ]
-};
-
-/**
- * Update status display
- */
-function setStatus(text) {
-  statusEl.textContent = text;
-  const liveDot = document.getElementById("liveDot");
-  if (liveDot) {
-    liveDot.textContent = text;
-    liveDot.classList.toggle("on", text.startsWith("Connected"));
+    run.lines.unshift({ ...line, at: Date.now() });
+    run.lines.length = Math.min(run.lines.length, 30);
+    keep("transcript", { kind: line.kind, line: line.text, alerts: brief.alerts, seen: brief.facts });
+    voice.say(line.text, line.kind);
   }
-  console.log("[UI Status]", text);
 }
 
-/**
- * Connect to Roboflow WebRTC streaming using secure proxy
- *
- * @param {Object} options - Connection options
- * @param {Object} [options.workflowSpec] - Workflow specification
- * @param {Function} [options.onData] - Callback for data channel messages
- * @returns {Promise<RFWebRTCConnection>} WebRTC connection object
- */
-async function connectWebcamToRoboflowWebRTC(options = {}) {
-  const { onData } = options;
-  const config = getConfig();
-  const cameraConfig = getCameraConfig();
-  
-  console.log("[Config] Workflow:", config);
-  console.log("[Config] Camera:", cameraConfig);
-
-  const connector = connectors.withProxyUrl('/api/init-webrtc', {
-    turnConfigUrl: '/api/turn-config'
-  });
-  const videoConstraints = {
-    width: { ideal: cameraConfig.width },
-    height: { ideal: cameraConfig.height },
-    frameRate: { ideal: cameraConfig.frameRate, max: cameraConfig.frameRate }
-  };
-  if (cameraConfig.deviceId) {
-    videoConstraints.deviceId = { exact: cameraConfig.deviceId };
-  } else if (cameraConfig.facingMode) {
-    // ponytail: ideal, so a laptop with one camera still opens. exact if a phone keeps the wrong lens.
-    videoConstraints.facingMode = { ideal: cameraConfig.facingMode };
-  }
-
-  const baseParams = {
-    imageInputName: config.imageInputName,
-    streamOutputNames: config.streamOutputNames,
-    dataOutputNames: config.dataOutputNames,
-    requestedRegion: config.requestedRegion,
-    requestedPlan: config.requestedPlan,
-    processingTimeout: config.processingTimeout
-  };
-
-  const wrtcParams = config.mode === "example"
-    ? { ...baseParams, workflowSpec: config.workflowSpec }
-    : { ...baseParams, workspaceName: config.workspaceName, workflowId: config.workflowId };
-
-  const connection = await webrtc.useStream({
-    source: await streams.useCamera({
-      video: videoConstraints,
-      audio: false
-    }),
-    connector: connector,
-    wrtcParams: wrtcParams,
-    onData: onData,
-    options: {
-      disableInputStreamDownscaling: true
-    }
-  });
-
-  return connection;
+function keep(list, entry) {
+  if (!run.session) return;
+  record(run.session, list, { at: new Date().toISOString(), lang: prefs.lang, ...(run.position || {}), ...entry });
+  run.sessionDirty = true;
 }
 
-/**
- * Start WebRTC streaming with Roboflow
- */
+async function raiseAlert(alert) {
+  try {
+    const picture = await still($("video"));
+    const { incident, merged } = await api("/incidents", { method: "POST", body: { ...alert, source: "ai", siteId: run.site, position: phonePosition() } });
+    if (!merged && picture) await api(`/incidents/${incident.id}/snapshot`, { method: "PUT", jpeg: picture });
+  } catch (error) {
+    toast(`An alert could not be saved: ${error.message}`, "error");
+  }
+}
+const phonePosition = () => (run.position ? { lat: run.position.lat, lng: run.position.lng, accuracyM: run.position.accuracyM } : undefined);
+
+function requestFor() {
+  if (prefs.source === "fixed" && !state.rtspSites.includes(prefs.site)) throw new Error(`${site().name} has no fixed camera. Choose this device's camera in Settings.`);
+  const list = (text) => text.split(",").map((item) => item.trim()).filter(Boolean);
+  const { custom } = prefs;
+  return {
+    mode: prefs.mode, profile: prefs.profile, region: prefs.region, timeout: prefs.timeout, privacy: prefs.privacy, readPlates: prefs.plates,
+    ...(prefs.source === "fixed" ? { rtspSite: prefs.site } : {}),
+    ...(custom.on ? { custom: { ...custom, streamOutputNames: list(custom.streamOutputNames), dataOutputNames: list(custom.dataOutputNames) } } : {})
+  };
+}
+
 async function start() {
-  if (activeConnection) {
-    console.warn("Already connected");
+  if (camera.active || run.site) return;
+  voice.unlock();
+  let request;
+  try {
+    request = requestFor();
+  } catch (error) {
+    toast(error.message, "error");
     return;
   }
-
-  startBtn.disabled = true;
-  setStatus("Connecting...");
-  unlockSpeech();
-
-  try {
-    const connection = await connectWebcamToRoboflowWebRTC();
-
-    activeConnection = connection;
-    beginSession();
-    listenForInference(connection);
-    const remoteStream = await connection.remoteStream();
-    videoEl.srcObject = remoteStream;
-    videoEl.controls = false;
-    try {
-      await videoEl.play();
-      console.log("[UI] Video playing");
-    } catch (err) {
-      console.warn("[UI] Autoplay failed:", err);
-    }
-
-    setStatus("Connected - Processing video");
-    stopBtn.disabled = false;
-
-    console.log("[UI] Successfully connected!");
-
-  } catch (err) {
-    console.error("[UI] Connection failed:", err);
-    if (err.message.includes('API key')) {
-      setStatus("Error: Server API key not configured");
-      alert("Server configuration error. Please check that ROBOFLOW_API_KEY is set in the .env file.");
-    } else {
-      setStatus(`Error: ${err.message}`);
-    }
-
-    startBtn.disabled = false;
-    activeConnection = null;
-  }
+  const here = site();
+  Object.assign(run, {
+    site: here.id, mode: prefs.mode, frames: 0, firstFrameAt: 0, startedAt: Date.now(), fps: 0, rtt: null, view: null, errors: [], payload: null,
+    speech: {}, lines: [], ignored: new Set(), trail: [], position: null, lastReport: 0, session: newSession(here.name, prefs.lang)
+  });
+  engine = new SceneEngine({ capacity: here.capacity, crowdLimit: here.crowdLimit, rules: prefs.rules });
+  voice.place = here.name;
+  voice.announced = false;
+  paintStage();
+  watchPosition();
+  const [width, height] = prefs.resolution.split("x").map(Number);
+  const [picture] = await Promise.all([
+    camera.start({ request, camera: { width, height, fps: prefs.fps, deviceId: prefs.source === "fixed" ? "" : prefs.source, facing: prefs.facing } }),
+    prefs.custom.on ? (run.models = [{ source: null, label: "Custom workflow", model: prefs.custom.workflowId }])
+      : api(`/workflow?mode=${prefs.mode}&profile=${prefs.profile}&plates=${prefs.plates ? 1 : 0}`).then((reply) => { run.models = reply.models; }).catch(() => {})
+  ]);
+  if (!picture) return;
+  $("video").srcObject = picture;
+  await $("video").play().catch(() => {});
+  saveSession(run.session);
+  sendTelemetry();
+  paintAll();
+  // Labels are hidden until the camera has been allowed once.
+  fillSources();
 }
 
-/**
- * Stop video processing and cleanup
- */
+function endRun() {
+  if (!run.site) return;
+  const ended = run.site;
+  // Otherwise this device would briefly show its own last picture as someone else's live camera.
+  state.nodes.delete(ended);
+  if (run.watch !== null) navigator.geolocation.clearWatch(run.watch);
+  if (run.session && run.firstFrameAt) {
+    run.session.endedAt = new Date().toISOString();
+    saveSession(run.session);
+  }
+  if (run.telemetry) api(`/sites/${ended}/telemetry`, { method: "POST", body: { ended: true } }).catch(() => {});
+  Object.assign(run, { site: null, session: null, view: null, watch: null, position: null, payload: null, telemetry: false, trail: [] });
+  $("video").srcObject = null;
+  voice.stop();
+  paintAll();
+  paintSessions();
+}
+
 async function stop() {
-  if (!activeConnection) {
-    return;
-  }
+  endRun();
+  await camera.stop();
+}
+async function restart() {
+  if (!run.site) return;
+  await stop();
+  await start();
+}
 
-  stopBtn.disabled = true;
-  setStatus("Stopping...");
+function watchPosition() {
+  if (!prefs.shareLocation || prefs.source === "fixed" || !navigator.geolocation) return;
+  run.watch = navigator.geolocation.watchPosition(({ coords }) => {
+    run.position = { lat: Number(coords.latitude.toFixed(6)), lng: Number(coords.longitude.toFixed(6)), accuracyM: Math.round(coords.accuracy) };
+    const last = run.trail.at(-1);
+    if (!last || Math.hypot(last.lat - run.position.lat, last.lng - run.position.lng) > 0.00005) run.trail.push({ lat: run.position.lat, lng: run.position.lng });
+    if (run.trail.length > 500) run.trail.shift();
+    if (run.session && !run.session.position) run.session.position = run.position;
+    paintMap();
+  }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 });
+}
 
+let beat = 0;
+async function sendTelemetry() {
+  if (!run.site || !camera.active) return;
+  const id = run.site;
+  const metrics = run.view?.metrics || {};
   try {
-    await activeConnection.cleanup();
-    console.log("[UI] Cleanup complete");
-  } catch (err) {
-    console.error("[UI] Cleanup error:", err);
-  } finally {
-    endSession();
-    activeConnection = null;
-    videoEl.srcObject = null;
-    startBtn.disabled = false;
-    stopBtn.disabled = true;
-    setStatus("Idle");
-    dataMessageCount = 0;
-    dataCountEl.textContent = "0";
-    dataPreviewEl.textContent = "";
-    latestBrief = null;
-    transcript.length = 0;
-    frameChunks.clear();
-    placeAnnounced = false;
-    speechMemory = blankSpeech();
-    shownLine = "";
-    stopVoice();
-    paintBriefing();
+    await api(`/sites/${id}/telemetry`, { method: "POST", body: { position: phonePosition(), metrics: { ...metrics, fps: run.fps } } });
+    run.telemetry = true;
+    if (beat++ % 2 === 0) {
+      const picture = await still($("video"), 480, 0.6);
+      if (picture && run.site === id) await api(`/sites/${id}/frame`, { method: "PUT", jpeg: picture });
+    }
+  } catch {
+    // The connection pill already shows a lost server, and the next beat retries.
   }
 }
 
-const DISPLAYS = {
-  dhansiri: "Dhansiri ghat",
-  "mission-road": "Mission Road",
-  "circle-office": "Circle Office",
-  "debraj-roy": "Debraj Roy College",
-  dergaon: "Dergaon bazaar",
-  bokakhat: "Bokakhat chariali"
-};
+// ---- Painting
+const tile = (label, value, note, level) => el("div", { class: "metric", data: { level: level || "" } }, el("span", {}, label), el("b", {}, value), el("small", {}, note));
 
-const enlargeDialog = document.getElementById("enlargeDialog");
-const enlargeTitle = document.getElementById("enlargeTitle");
-const enlargeStage = document.getElementById("enlargeStage");
-const enlargeNote = document.getElementById("enlargeNote");
-const liveStage = document.getElementById("liveStage");
-const enlargedHint = document.getElementById("enlargedHint");
-const briefingNow = document.getElementById("briefingNow");
-const briefingTime = document.getElementById("briefingTime");
-const briefingCards = document.getElementById("briefingCards");
-const briefingLog = document.getElementById("briefingLog");
-const voiceToggle = document.getElementById("voiceToggle");
-const voiceLang = document.getElementById("voiceLang");
-const voiceNote = document.getElementById("voiceNote");
-const sessionList = document.getElementById("sessionList");
-const LIVE_DISPLAY = "dhansiri";
-const canSpeak = "speechSynthesis" in window;
-const BREATH_MS = 1100;
-
-let currentDisplay = null;
-let voiceOn = true;
-let latestBrief = null;
-let placeAnnounced = false;
-let lastSpokenAt = 0;
-let speakTimer = 0;
-let voiceBusy = false;
-let shownLine = "";
-let speechMemory = blankSpeech();
-const speechQueue = [];
-
-function blankSpeech() {
-  return { scene: "", mood: "", reading: "", pendingScene: "", pendingMood: "", pendingReading: "" };
+function shownMetrics() {
+  if (run.site === prefs.site && run.view) return { ...run.view.metrics, local: true };
+  const node = state.nodes.get(prefs.site);
+  return node && run.site !== prefs.site ? node.metrics : null;
 }
-const transcript = [];
-const frameChunks = new Map();
-const VOICE_LANGS = { en: "en-IN", hi: "hi-IN", as: "as-IN" };
-let lang = localStorage.getItem("civiclens.lang") || "en";
-let sceneMode = localStorage.getItem("civiclens.scene") === "traffic" ? "traffic" : "normal";
-let wrongMarks = new Set();
-let session = null;
-let position = null;
-let geminiReady = false;
-let speechToken = 0;
-let settleTimer = 0;
-let voiceAbort = null;
-let saidKey = "";
-// iOS only lets an audio element play later if a tap started it first, so one element is reused.
-const speaker = new Audio();
-const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
-let watchId = null;
 
-function beginSession() {
-  wrongMarks = new Set();
-  session = newSession(DISPLAYS[LIVE_DISPLAY], lang);
-  saveSession(session);
-  paintSessions();
-  if (!("geolocation" in navigator)) return;
-  watchId = navigator.geolocation.watchPosition((fix) => {
-    position = {
-      lat: Number(fix.coords.latitude.toFixed(6)),
-      lon: Number(fix.coords.longitude.toFixed(6)),
-      accuracyM: Math.round(fix.coords.accuracy)
-    };
-    if (session && !session.position) {
-      session.position = position;
-      saveSession(session);
-      paintSessions();
+function paintMetrics() {
+  const data = shownMetrics();
+  const open = state.incidents.filter((item) => OPEN.has(item.status));
+  const urgent = open.filter((item) => item.severity === "critical" || item.escalated).length;
+  const level = data ? riskLevel(data.risk) : "";
+  const dash = "–";
+  $("metrics").replaceChildren(
+    tile("Risk score", data ? String(Math.round(data.risk)) : dash, data ? `${RISK_WORD[level]}, of 100` : "Camera off", level),
+    tile("Traffic density", data ? String(Math.round(data.density)) : dash, data ? (data.local ? `${data.units} of ${site().capacity} car spaces` : "of 100") : "Camera off"),
+    tile("Vehicles in view", data ? String(data.vehicles) : dash, data?.local ? `${data.counted} counted` : ""),
+    tile("Vehicles per minute", data?.local ? String(data.flow) : dash, data?.local ? "last 60 seconds" : ""),
+    tile("People in view", data ? String(data.people) : dash, data ? `limit ${site().crowdLimit}` : ""),
+    tile("Detection score", data?.confidence ? percent(data.confidence) : dash, data?.confidence ? "mean confidence" : ""),
+    tile("Open alerts", String(open.length), urgent ? `${urgent} urgent` : "none urgent", urgent ? "critical" : "")
+  );
+}
+
+function paintStage() {
+  const local = run.site === prefs.site;
+  const live = local && camera.active;
+  const busy = Boolean(run.site) && !camera.active;
+  const node = state.nodes.get(prefs.site);
+  const remote = !local && node;
+  const here = site();
+  $("video").hidden = !live;
+  $("remote").hidden = !remote || !node.hasFrame;
+  if (!remote) $("remote").removeAttribute("src");
+  $("stageLive").hidden = !(live || remote);
+  setText($("stageSite"), here.name);
+  $("stageFps").hidden = !(live && run.fps);
+  setText($("stageFps"), `${Math.round(run.fps)} fps`);
+  const empty = $("stageEmpty");
+  empty.hidden = Boolean(live || (remote && node.hasFrame));
+  if (!empty.hidden) {
+    const [title, text] = local && busy ? [$("liveStatus").textContent, "The first frames take a few seconds while the models load."]
+      : run.site ? [`${here.name} has no live camera`, `This device is running ${site(run.site).name}.`]
+        : !state.capabilities.inference ? ["Detection is not set up", "Add ROBOFLOW_API_KEY on the server to run the models. Everything else works."]
+          : [`${here.name} has no live camera`, canOperate() ? "Start the camera to run detection from this device." : "Your account can watch live sites but not start one."];
+    empty.replaceChildren(icon("camera"), el("b", {}, title), el("p", {}, text));
+  }
+  if (!run.site) setText($("liveStatus"), remote ? `Live from ${node.by}'s device` : $("stage").dataset.state === "error" || $("stage").dataset.state === "lost" ? run.status : "Camera off");
+  for (const id of ["startBtn", "flipBtn", "checkBtn", "reportBtn", "reportBtn2", "sceneMode"]) $(id).hidden = !canOperate();
+  if (run.site) $("startBtn").hidden = true;
+  $("startBtn").disabled = !canOperate() || !state.capabilities.inference || Boolean(remote);
+  $("stopBtn").hidden = !run.site;
+  $("checkBtn").disabled = !live || !state.capabilities.gemini;
+  $("checkBtn").title = state.capabilities.gemini ? "" : "Needs GEMINI_API_KEY on the server";
+  $("flipBtn").disabled = prefs.source === "fixed" || busy;
+  setText($("flipBtn"), prefs.facing === "user" ? "Back camera" : "Front camera");
+  $("reportBtn").disabled = $("reportBtn2").disabled = !canOperate();
+  for (const button of document.querySelectorAll("[data-mode]")) button.setAttribute("aria-pressed", String(button.dataset.mode === prefs.mode));
+  if ($("siteSelect").value !== here.id) $("siteSelect").value = here.id;
+}
+
+function paintWall() {
+  const stamp = Math.floor(Date.now() / 4000);
+  const wall = $("wall");
+  if (!wall.children.length || wall.children.length !== state.sites.length) {
+    wall.replaceChildren(...state.sites.map((item) => el("button", { type: "button", class: "tile", data: { site: item.id }, onclick: () => selectSite(item.id) },
+      el("span", { class: "tile-pic" }, icon("camera"), el("img", { alt: "", hidden: true }), el("span", { class: "tag" }, "Off")), el("b", {}), el("span", { class: "meta" }))));
+  }
+  for (const box of wall.children) {
+    const item = site(box.dataset.site);
+    const node = state.nodes.get(item.id);
+    const live = Boolean(node) || (run.site === item.id && camera.active);
+    const picture = box.querySelector("img");
+    const tag = box.querySelector(".tag");
+    box.setAttribute("aria-pressed", String(item.id === prefs.site));
+    setText(box.querySelector("b"), item.name);
+    setText(box.querySelector(".meta"), node ? `Risk ${Math.round(node.metrics.risk)} · ${node.metrics.vehicles} vehicles · ${node.metrics.people} people` : item.area);
+    setText(tag, live ? "LIVE" : "Off");
+    tag.classList.toggle("live-tag", live);
+    if (node?.hasFrame) {
+      const src = `/api/sites/${item.id}/frame?t=${stamp}`;
+      if (picture.getAttribute("src") !== src) picture.src = src;
     }
-  }, () => {}, { enableHighAccuracy: true, maximumAge: 30000 });
+    picture.hidden = !node?.hasFrame;
+  }
+  const node = state.nodes.get(prefs.site);
+  if (node?.hasFrame && run.site !== prefs.site) {
+    const src = `/api/sites/${prefs.site}/frame?t=${stamp}`;
+    if ($("remote").getAttribute("src") !== src) $("remote").src = src;
+    $("remote").alt = `Live picture from ${site().name}`;
+  }
 }
 
-function endSession() {
-  if (watchId != null) navigator.geolocation.clearWatch(watchId);
-  watchId = null;
-  if (!session) return;
-  session.endedAt = new Date().toISOString();
-  saveSession(session);
-  session = null;
-  paintSessions();
+function paintRisk() {
+  const data = shownMetrics();
+  if (!data) return $("risk").replaceChildren(el("p", { class: "empty" }, "The score appears when this site is live."));
+  const level = riskLevel(data.risk);
+  const fill = el("i");
+  fill.style.width = `${data.risk}%`;
+  $("risk").replaceChildren(
+    el("div", { class: "risk-head" }, el("b", {}, String(Math.round(data.risk))), el("span", {}, `of 100 · ${RISK_WORD[level]}`)),
+    el("div", { class: "meter", data: { level }, role: "meter", "aria-valuenow": String(Math.round(data.risk)), "aria-valuemin": "0", "aria-valuemax": "100", "aria-label": "Risk score" }, fill),
+    data.local ? el("ul", { class: "parts" }, run.view.breakdown.map((part) => el("li", {}, el("span", {}, part.label), el("b", {}, `+${Math.round(part.points)}`), el("small", {}, part.detail))))
+      : el("p", { class: "hint" }, "The breakdown is on the device running this camera.")
+  );
 }
 
-function logToSession(list, entry) {
-  if (!session) return;
-  record(session, list, { at: new Date().toISOString(), lang, ...(position || {}), ...entry });
-  saveSession(session);
-  paintSessions();
+function meter(value) {
+  const fill = el("i");
+  fill.style.width = `${Math.round((value || 0) * 100)}%`;
+  return el("span", { class: "meter" }, fill);
 }
 
-function toggleWrong(name) {
-  const marking = !wrongMarks.has(name);
-  if (marking) wrongMarks.add(name);
-  else wrongMarks.delete(name);
-  const row = latestBrief?.cards?.flatMap((card) => card.rows).find((item) => item.name === name);
-  logToSession("wrong", { name, marked: marking, confidence: row?.confidence ?? null, count: row?.count ?? null, seen: latestBrief?.headline || "" });
-  if (latestBrief?.payload) receiveFrame(latestBrief.payload, latestBrief.errors);
-  const hadFocus = briefingCards.contains(document.activeElement);
-  paintCards(latestBrief?.cards || [], true);
-  if (hadFocus) briefingCards.querySelector(`button[data-name="${CSS.escape(name)}"]`)?.focus();
+function paintInference() {
+  const live = camera.active && run.firstFrameAt;
+  const phase = live ? "live" : run.errors.length && run.site ? "error" : camera.active ? "loading" : "idle";
+  $("aiState").dataset.state = phase;
+  setText($("aiState"), { live: "Running", error: "Model error", loading: "Loading models", idle: "Idle" }[phase]);
+  setText($("aiNote"), run.errors.length && run.site ? `Latest message from Roboflow: ${run.errors[0].slice(0, 200)}` : "Roboflow workflow: detect, track, settle each class by vote, score, then alert");
+  const view = live ? run.view : null;
+  const step = (name, value) => el("div", {}, el("span", {}, name), el("b", {}, value));
+  const tracked = view ? new Set(view.detections.filter((item) => item.trackId > -1 && item.trackId !== null).map((item) => `${item.source}${item.trackId}`)).size : null;
+  $("pipeline").replaceChildren(
+    step("Frames read", live ? run.frames.toLocaleString("en-IN") : "–"),
+    step("Speed", live && run.fps ? `${run.fps.toFixed(1)} fps` : "–"),
+    step("Network delay", run.rtt !== null && live ? `${run.rtt} ms` : "–"),
+    step("Detections", view ? String(view.detections.length) : "–"),
+    step("Tracked", tracked === null ? "–" : String(tracked))
+  );
+  const rows = run.models.length ? run.models : [];
+  $("models").tBodies[0].replaceChildren(...(rows.length ? rows.map((model) => {
+    const mine = view?.detections.filter((item) => model.source === null || item.source === model.source) || [];
+    const mean = mine.length ? mine.reduce((sum, item) => sum + (item.confidence || 0), 0) / mine.length : null;
+    const texts = model.source === "plates" || model.source === "text";
+    const reading = texts ? readText({ [model.source]: run.payload?.[model.source] }).join(", ").slice(0, 60) : "";
+    return el("tr", {}, el("td", {}, model.label), el("td", {}, el("code", {}, model.model)), el("td", {}, model.threshold ? percent(model.threshold) : "–"),
+      el("td", {}, !view ? "–" : texts ? reading || "none" : String(mine.length)),
+      el("td", {}, mean === null ? "–" : el("span", { class: "score" }, meter(mean), percent(mean))));
+  }) : [el("tr", {}, el("td", { colSpan: 5, class: "empty" }, "The model list appears when the camera starts."))]));
 }
 
-function downloadSession(saved) {
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([JSON.stringify(saved, null, 2)], { type: "application/json" }));
-  link.download = `civiclens-${saved.id}.json`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+const GROUP_OF = { person: "people", motorcycle: "bikes", bicycle: "bikes" };
+function groupOf(name) {
+  if (/without|three riders|overcrowded|elephant/.test(name)) return "alerts";
+  if (/rickshaw/.test(name)) return "rickshaws";
+  if (/rider/.test(name)) return "bikes";
+  return GROUP_OF[name] || (/^(car|bus|truck|train|boat|number plate)$/.test(name) ? "vehicles" : "objects");
+}
+function paintDetections() {
+  const box = $("detections");
+  // Repainting under a pressed or focused button would swallow the tap.
+  if (box.matches(":active") || box.querySelector(":focus-visible")) return;
+  const local = run.site === prefs.site && run.view;
+  const rows = new Map();
+  if (local) for (const item of run.view.detections) {
+    const row = rows.get(item.name) || { name: item.name, count: 0, best: 0 };
+    row.count += 1;
+    row.best = Math.max(row.best, item.confidence || 0);
+    rows.set(item.name, row);
+  }
+  if (run.site === prefs.site) for (const name of run.ignored) rows.set(name, { name, count: 0, best: 0, wrong: true });
+  if (!rows.size) return box.replaceChildren(el("p", { class: "empty" }, local ? "Nothing detected in this frame." : "Detections appear on the device running the camera."));
+  box.replaceChildren(...GROUPS.map(([id, title]) => {
+    const mine = [...rows.values()].filter((row) => groupOf(row.name) === id).sort((a, b) => b.count - a.count);
+    return mine.length ? el("section", {}, el("h3", {}, title), mine.map((row) => el("div", { class: "det", data: { wrong: String(Boolean(row.wrong)) } },
+      el("span", {}, row.wrong ? row.name : `${row.name} × ${row.count}`), meter(row.best), el("span", {}, row.best ? percent(row.best) : "–"),
+      el("button", { type: "button", "aria-label": row.wrong ? `Count ${row.name} again` : `Mark ${row.name} as wrong`, onclick: () => toggleWrong(row) }, row.wrong ? "Undo" : "Wrong")))) : null;
+  }).filter(Boolean));
+}
+function toggleWrong(row) {
+  const marked = !run.ignored.has(row.name);
+  if (marked) run.ignored.add(canonicalName(row.name));
+  else run.ignored.delete(row.name);
+  keep("wrong", { name: row.name, marked, confidence: row.best || null, count: row.count });
+  document.activeElement?.blur();
+  requestAnimationFrame(paintDetections);
+}
+
+function paintTalk() {
+  const lines = run.site === prefs.site || !run.site ? run.lines : [];
+  setText($("now"), lines[0]?.text || (run.site ? "Waiting for the first scene." : "Start a camera to hear and read what it sees."));
+  $("transcript").replaceChildren(...lines.slice(1).map((line) => el("li", {}, el("time", {}, clock(line.at, true)), line.text)));
+}
+
+function openIncidents() {
+  return state.incidents.filter((item) => OPEN.has(item.status)).sort((a, b) =>
+    Number(b.escalated) - Number(a.escalated) || (a.status === "new" ? 0 : 1) - (b.status === "new" ? 0 : 1)
+    || SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+function paintQueue() {
+  const open = openIncidents();
+  const fresh = open.filter((item) => item.status === "new").length;
+  setText($("queueNote"), open.length ? `${fresh} waiting for someone, ${open.length - fresh} in progress` : "All clear");
+  $("navCount").hidden = !open.length;
+  setText($("navCount"), String(open.length));
+  document.title = `${fresh ? `(${fresh}) ` : ""}CivicLens control room · AgentiQ Technologies`;
+  $("queue").replaceChildren(...(open.length ? open.slice(0, 30).map((item) => el("li", { data: { escalated: String(item.escalated) } },
+    el("button", { type: "button", class: "alert-row", onclick: () => showIncident(item.id) },
+      el("span", { class: "line" }, el("b", {}, item.title), incidentBadges(item)[0]),
+      el("span", { class: "sub" }, `${item.siteName} · ${ago(item.createdAt)}${item.sightings > 1 ? ` · seen ${item.sightings} times` : ""}`),
+      el("span", { class: "line" }, el("span", { class: "row" }, incidentBadges(item).slice(1)), el("span", { class: "sub" }, item.confidence === null ? "" : `score ${percent(item.confidence)}`))
+    ))) : [el("li", { class: "empty" }, "Nothing needs attention. Confirmed detections and operator reports appear here.")]));
+}
+
+function filtered() {
+  const [status, severity, place] = [$("filterStatus").value, $("filterSeverity").value, $("filterSite").value];
+  return state.incidents.filter((item) => (status === "all" || (status === "open" ? OPEN.has(item.status) : item.status === status)) && (!severity || item.severity === severity) && (!place || item.siteId === place));
+}
+function paintIncidents() {
+  const rows = filtered();
+  setText($("incidentNote"), `${rows.length} shown. Closed incidents and their pictures are deleted after ${state.storage.retentionDays} days.`);
+  $("incidentTable").tBodies[0].replaceChildren(...(rows.length ? rows.slice(0, 300).map((item) => {
+    const [severity, ...others] = incidentBadges(item);
+    return el("tr", { onclick: () => showIncident(item.id) }, el("td", {}, el("button", { type: "button" }, item.ref)), el("td", {}, item.title), el("td", {}, severity), el("td", {}, item.siteName),
+      el("td", {}, percent(item.confidence)), el("td", {}, el("span", { class: "row" }, others)), el("td", {}, dateTime(item.createdAt)));
+  }) : [el("tr", {}, el("td", { colSpan: 7, class: "empty" }, "No incidents match these filters."))]));
+}
+
+function paintMap() {
+  if (!map) return;
+  map.setData({
+    sites: state.sites, nodes: [...state.nodes.values()], incidents: openIncidents(), selected: prefs.site,
+    trail: { points: run.trail, accuracyM: run.position?.accuracyM || 0 }
+  });
+}
+function paintSites() {
+  $("siteList").replaceChildren(...state.sites.map((item) => {
+    const live = state.nodes.get(item.id);
+    const open = state.incidents.filter((incident) => incident.siteId === item.id && OPEN.has(incident.status)).length;
+    return el("li", { class: "site-card" },
+      el("div", { class: "row" }, el("b", {}, item.name), el("span", { class: "grow" }), el("span", { class: "badge", data: { tone: live ? "good" : "" } }, live ? "Live" : "Off"), open ? el("span", { class: "badge", data: { tone: "high" } }, `${open} open`) : null),
+      el("p", {}, item.area),
+      el("p", {}, el("span", { class: "coords" }, `${item.lat.toFixed(5)}, ${item.lng.toFixed(5)}`), item.pin === "approximate" ? " · approximate, set the real spot" : ""),
+      el("div", { class: "row" },
+        el("button", { type: "button", onclick: () => map?.focus(item) }, "Show"),
+        el("button", { type: "button", onclick: () => { selectSite(item.id); location.hash = "operations"; } }, "Open camera"),
+        state.user.role === "admin" ? el("button", { type: "button", onclick: () => pinHere(item) }, "Set to my location") : null));
+  }));
+}
+function pinHere(item) {
+  if (!navigator.geolocation) return toast("This browser cannot share a location", "error");
+  toast("Finding your location");
+  navigator.geolocation.getCurrentPosition(({ coords }) => {
+    if (coords.accuracy > 100) return toast(`Your location is only good to ${Math.round(coords.accuracy)} m. Try outdoors, or drag the pin.`, "error");
+    movePin(item.id, { lat: coords.latitude, lng: coords.longitude });
+  }, () => toast("Your location is not available. Allow it in the browser, or drag the pin.", "error"), { enableHighAccuracy: true, timeout: 15000 });
+}
+async function movePin(id, point) {
+  try {
+    await changeSite(id, { lat: Number(point.lat.toFixed(6)), lng: Number(point.lng.toFixed(6)) });
+    toast(`${site(id).name} moved`);
+  } catch (error) {
+    toast(error.message, "error");
+    map.key = "";
+    paintMap();
+  }
+}
+async function changeSite(id, change) {
+  const reply = await api(`/sites/${id}`, { method: "PATCH", body: change });
+  mergeSite(reply.site);
+}
+function mergeSite(next) {
+  state.sites = state.sites.map((item) => (item.id === next.id ? next : item));
+  if (run.site === next.id) Object.assign(engine, { capacity: next.capacity, crowdLimit: next.crowdLimit });
+  paintSites();
+  paintWall();
+  paintMap();
 }
 
 function paintSessions() {
-  if (!sessionList) return;
-  const saved = loadSessions();
-  if (!saved.length) {
-    const empty = document.createElement("li");
-    empty.textContent = "No sessions yet. Each camera run is saved on this device.";
-    sessionList.replaceChildren(empty);
-    return;
+  const list = loadSessions();
+  $("sessions").replaceChildren(...(list.length ? list.slice(0, 10).map((item) => el("li", {},
+    el("span", {}, `${dateTime(item.startedAt)} · ${item.place} · ${item.transcript.length} lines · ${item.wrong.length} marked`),
+    el("button", { type: "button", onclick: () => download(`civiclens-${item.id}.json`, JSON.stringify(item, null, 2), "application/json") }, "Download"))) : [el("li", { class: "empty" }, "Each camera run is saved on this device.")]));
+}
+function download(name, text, type) {
+  const link = el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+function exportCsv() {
+  // A leading = + - or @ would run as a formula in a spreadsheet.
+  const cell = (value) => `"${String(value ?? "").replace(/^([=+\-@\t\r])/, "'$1").replaceAll('"', '""')}"`;
+  const rows = filtered().map((item) => [item.ref, item.title, item.severity, item.siteName, item.status, item.confidence === null ? "" : Math.round(item.confidence * 100), item.position.lat, item.position.lng, item.createdAt, item.owner, item.dispatches.map((entry) => `${entry.agencyName} (${entry.state})`).join("; "), item.evidence]);
+  const lines = [["Reference", "Incident", "Severity", "Site", "Status", "Score %", "Latitude", "Longitude", "Opened", "Owner", "Dispatches", "Evidence"], ...rows].map((row) => row.map(cell).join(","));
+  download(`civiclens-incidents-${new Date().toISOString().slice(0, 10)}.csv`, `\ufeff${lines.join("\r\n")}`, "text/csv");
+}
+
+const viewName = () => { const name = location.hash.slice(1); return ["operations", "incidents", "map", "settings"].includes(name) ? name : "operations"; };
+function paintLive() {
+  paintMetrics();
+  paintRisk();
+  paintDetections();
+  paintInference();
+  paintTalk();
+  trendChart($("trend"), history.get(prefs.site) || []);
+  classBars($("mix"), run.site === prefs.site && run.view ? run.view.totals : []);
+  setText($("stageFps"), `${Math.round(run.fps)} fps`);
+  $("stageFps").hidden = !(camera.active && run.site === prefs.site && run.fps);
+}
+function paintAll() {
+  paintStage();
+  paintWall();
+  paintQueue();
+  const view = viewName();
+  if (view === "operations") paintLive();
+  if (view === "incidents") paintIncidents();
+  if (view === "map") paintSites();
+  paintMap();
+}
+
+function selectSite(id) {
+  prefs.site = id;
+  savePrefs();
+  $("sceneCheck").hidden = true;
+  paintAll();
+}
+
+// ---- Incidents
+const drawer = $("drawer");
+let openId = null;
+const drawerActions = {
+  state,
+  change: async (path, body) => {
+    const reply = await api(`/incidents/${openId}/${path}`, { method: "POST", body });
+    mergeIncident(reply.incident);
+    return reply;
+  },
+  showOnMap(item) {
+    drawer.close();
+    location.hash = "map";
+    // The map is made on the first visit, so give it time to arrive.
+    const wait = setInterval(() => { if (map?.view) clearInterval(wait), map.focus(item.position, 17); }, 200);
+    setTimeout(() => clearInterval(wait), 10000);
   }
-  sessionList.replaceChildren(...saved.slice(0, 8).map((item) => {
-    const row = document.createElement("li");
-    row.className = "session-row";
-    const text = document.createElement("div");
-    const time = document.createElement("time");
-    time.dateTime = item.startedAt;
-    time.textContent = new Date(item.startedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-    const where = item.position ? ` · ${item.position.lat}, ${item.position.lon}` : " · no location";
-    const live = item.endedAt ? "" : " · live";
-    text.append(time, document.createTextNode(` ${item.place}${where} · ${item.transcript.length} lines · ${item.wrong.length} marked${live}`));
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "ghost";
-    button.textContent = "Download";
-    button.setAttribute("aria-label", `Download the ${item.place} session from ${time.textContent}`);
-    button.addEventListener("click", () => downloadSession(item));
-    row.append(text, button);
-    return row;
-  }));
+};
+function showIncident(id) {
+  const incident = state.incidents.find((item) => item.id === id);
+  if (!incident) return;
+  openId = id;
+  renderIncident(drawer, incident, drawerActions);
+  if (!drawer.open) drawer.showModal();
+}
+drawer.addEventListener("close", () => { openId = null; closeIncident(); });
+drawer.addEventListener("click", (event) => { if (event.target === drawer) drawer.close(); });
+
+function mergeIncident(incident) {
+  const index = state.incidents.findIndex((item) => item.id === incident.id);
+  if (index < 0) state.incidents.unshift(incident);
+  else state.incidents[index] = incident;
+  if (openId === incident.id) renderIncident(drawer, incident, drawerActions);
+  paintQueue();
+  paintMetrics();
+  if (viewName() === "incidents") paintIncidents();
+  if (viewName() === "map") paintSites();
+  paintMap();
 }
 
-let pressing = false;
-briefingCards.addEventListener("pointerdown", () => { pressing = true; });
-for (const type of ["pointerup", "pointercancel"]) {
-  briefingCards.addEventListener(type, () => setTimeout(() => { pressing = false; }));
-}
-
-function paintCards(cards, force = false) {
-  // Rebuilding mid-press or under keyboard focus would swallow a Wrong tap.
-  if (!force && (pressing || briefingCards.querySelector(":focus-visible"))) return;
-  briefingCards.replaceChildren(...cards.map((card) => {
-    const box = document.createElement("section");
-    box.className = "scene-card";
-    box.dataset.card = card.id;
-    const title = document.createElement("h4");
-    const total = card.rows.reduce((sum, row) => sum + row.count, 0);
-    title.append(document.createTextNode(card.title), Object.assign(document.createElement("span"), { textContent: String(total) }));
-    const list = document.createElement("ul");
-    list.append(...card.rows.map((row) => {
-      const item = document.createElement("li");
-      item.className = "scene-row";
-      item.dataset.wrong = String(row.wrong);
-      const name = document.createElement("span");
-      name.textContent = `${row.name} × ${row.count}`;
-      const confidence = document.createElement("small");
-      confidence.textContent = row.confidence ? `${Math.round(row.confidence * 100)}%` : "";
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "ghost";
-      button.textContent = row.wrong ? "Undo" : "Wrong";
-      button.dataset.name = row.name;
-      button.setAttribute("aria-pressed", String(row.wrong));
-      button.setAttribute("aria-label", row.wrong ? `Unmark ${row.name}` : `Mark ${row.name} as a wrong identification`);
-      button.addEventListener("click", () => toggleWrong(row.name));
-      item.append(name, confidence, button);
-      return item;
-    }));
-    box.append(title, list);
-    return box;
-  }));
-}
-
-function unlockSpeech() {
-  if (!voiceOn) return;
-  if (geminiReady && speaker.paused) {
-    speaker.onplay = speaker.onended = speaker.onerror = null;
-    speaker.src = SILENCE;
-    speaker.play().catch(() => {});
-  }
-  if (!canSpeak) return;
-  const primer = new SpeechSynthesisUtterance(" ");
-  primer.volume = 0;
-  speechSynthesis.resume();
-  speechSynthesis.speak(primer);
-}
-
-function listenForInference(connection) {
-  const channel = connection?.dataChannel;
-  if (!channel) return;
-  channel.binaryType = "arraybuffer";
-  channel.addEventListener("message", (event) => {
-    const decode = (buffer) => decodeInferenceMessage(buffer, frameChunks)
-      .then((message) => {
-        if (message) receiveInference(message);
-      })
-      .catch((error) => console.error("[CivicLens] inference frame", error));
-    if (event.data instanceof ArrayBuffer) decode(event.data);
-    else if (event.data instanceof Blob) event.data.arrayBuffer().then(decode);
+let audio = null;
+function chime(severity) {
+  if (!prefs.sound || !["critical", "high"].includes(severity)) return;
+  audio ||= new AudioContext();
+  if (audio.state === "suspended") audio.resume().catch(() => {});
+  (severity === "critical" ? [880, 660, 880, 660] : [660, 880]).forEach((pitch, index) => {
+    const tone = audio.createOscillator();
+    const level = audio.createGain();
+    const at = audio.currentTime + index * 0.18;
+    tone.frequency.value = pitch;
+    level.gain.setValueAtTime(0.0001, at);
+    level.gain.exponentialRampToValueAtTime(0.2, at + 0.02);
+    level.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
+    tone.connect(level).connect(audio.destination);
+    tone.start(at);
+    tone.stop(at + 0.17);
   });
 }
 
-function receiveInference(message) {
-  const errors = Array.isArray(message?.errors) ? message.errors.filter(Boolean) : [];
-  const data = inferencePayload(message);
-  dataMessageCount++;
-  dataCountEl.textContent = String(dataMessageCount);
-  dataPreviewEl.textContent = JSON.stringify(data, null, 2);
-  receiveFrame(data, errors);
+function openReport(preset = {}) {
+  $("reportSite").value = preset.siteId || prefs.site;
+  $("reportType").value = preset.type || "accident";
+  $("reportSeverity").value = preset.severity || state.incidentTypes[$("reportType").value].severity;
+  $("reportText").value = preset.evidence || "";
+  $("reportDialog").preset = preset;
+  $("reportDialog").showModal();
 }
-
-function receiveFrame(data, errors) {
-  const described = describeInference(data, DISPLAYS[LIVE_DISPLAY], { lang, ignored: wrongMarks, mode: sceneMode });
-  const brief = described.headline === "No inference yet." && errors.length
-    ? { headline: errors[0], spoken: `${DISPLAYS[LIVE_DISPLAY]}. ${errors[0]}`, facts: errors, cards: [] }
-    : described;
-  latestBrief = { ...brief, payload: data, errors, at: new Date() };
-  if (brief.headline !== "No inference yet.") absorb(brief);
-  else paintBriefing();
-}
-
-function paintBriefing() {
-  if (!briefingNow) return;
-  if (currentDisplay !== LIVE_DISPLAY) {
-    briefingNow.textContent = `No camera here. Only ${DISPLAYS[LIVE_DISPLAY]} produces inference.`;
-    briefingTime.textContent = "";
-    briefingCards.replaceChildren();
-    briefingLog.replaceChildren();
-    if (voiceToggle) voiceToggle.disabled = true;
-    return;
-  }
-  if (voiceToggle) voiceToggle.disabled = !canSpeak;
-  if (!latestBrief) {
-    briefingNow.textContent = activeConnection
-      ? "Waiting for the first inference."
-      : "Start the camera. Inference shows up here.";
-    briefingTime.textContent = "";
-    briefingCards.replaceChildren();
-  } else {
-    const line = [latestBrief.scene, latestBrief.mood].filter(Boolean).join(" ") || latestBrief.headline;
-    if (briefingNow.textContent !== line) briefingNow.textContent = line;
-    briefingTime.textContent = latestBrief.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    paintCards(latestBrief.cards || []);
-  }
-  briefingLog.replaceChildren(...transcript.map((entry) => {
-    const item = document.createElement("li");
-    const time = document.createElement("time");
-    time.dateTime = entry.at.toISOString();
-    time.textContent = entry.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    item.append(time, document.createTextNode(entry.said || entry.line));
-    return item;
-  }));
-}
-
-function silenceSpeaker() {
-  speaker.onplay = speaker.onended = speaker.onerror = null;
-  speaker.pause();
-}
-
-function stopVoice() {
-  clearTimeout(speakTimer);
-  speakTimer = 0;
-  clearTimeout(settleTimer);
-  settleTimer = 0;
-  speechQueue.length = 0;
-  voiceBusy = false;
-  speechToken += 1;
-  voiceAbort?.abort();
-  silenceSpeaker();
-  if (canSpeak) speechSynthesis.cancel();
-  document.querySelector(".briefing")?.removeAttribute("data-speaking");
-}
-
-function speechText() {
-  return [latestBrief?.scene, latestBrief?.mood].filter(Boolean).join(" ");
-}
-
-function briefKey() {
-  const facts = (latestBrief?.facts || []).filter((fact) => !String(fact).startsWith("text:")).join("|");
-  return `${lang}|${sceneMode}|${facts}`;
-}
-
-function absorb(brief) {
-  const plan = nextLines(speechMemory, brief);
-  speechMemory = plan.memory;
-  const reads = plan.lines.filter((line) => line.kind === "read");
-  for (const line of reads) {
-    if (transcript[0]?.line === line.text) continue;
-    transcript.unshift({ line: line.text, at: latestBrief?.at || new Date() });
-    if (transcript.length > 12) transcript.length = 12;
-    logToSession("transcript", { kind: line.kind, line: line.text, alerts: brief.alerts || [], seen: brief.facts });
-  }
-  if (plan.lines.some((line) => line.kind === "scene" || line.kind === "mood")) noteSpeechChange();
-  if (reads.length) enqueue(reads);
-  paintBriefing();
-}
-
-function enqueue(lines) {
-  if (!canSpeak || !voiceOn || currentDisplay !== LIVE_DISPLAY) return;
-  speechQueue.push(...lines);
-  pumpSpeech();
-}
-
-function noteSpeechChange() {
-  if (!voiceOn || currentDisplay !== LIVE_DISPLAY || settleTimer || voiceBusy) return;
-  const text = speechText();
-  const key = briefKey();
-  if (!text || key === saidKey) return;
-  settleTimer = setTimeout(flushSpeech, 700);
-}
-
-function flushSpeech() {
-  settleTimer = 0;
-  if (voiceBusy || !voiceOn || currentDisplay !== LIVE_DISPLAY) return;
-  const text = speechText();
-  const key = briefKey();
-  if (!text || key === saidKey) return;
-  saidKey = key;
-  commitLine(text);
-}
-
-function commitLine(text) {
-  transcript.unshift({ line: text, at: latestBrief?.at || new Date() });
-  if (transcript.length > 12) transcript.length = 12;
-  logToSession("transcript", { kind: "scene", line: text, alerts: latestBrief?.alerts || [], seen: latestBrief?.facts });
-  paintBriefing();
-  speakItem({ kind: "scene", text });
-}
-
-function pumpSpeech() {
-  if (voiceBusy || speakTimer || !speechQueue.length) return;
-  if (!canSpeak || !voiceOn || currentDisplay !== LIVE_DISPLAY) {
-    speechQueue.length = 0;
-    return;
-  }
-  const wait = lastSpokenAt ? Math.max(0, BREATH_MS - (Date.now() - lastSpokenAt)) : 0;
-  speakTimer = setTimeout(() => {
-    speakTimer = 0;
-    const item = speechQueue.shift();
-    if (item) speakItem(item);
-  }, wait);
-}
-
-function speakItem(item) {
-  voiceBusy = true;
-  const text = lang === "en"
-    ? speechLine(placeAnnounced, DISPLAYS[LIVE_DISPLAY], item.text)
-    : item.text;
-  placeAnnounced = true;
-  const token = speechToken;
-  const panel = document.querySelector(".briefing");
-  const voice = {
-    started(line) {
-      shownLine = line;
-      panel?.setAttribute("data-speaking", "true");
-      if (briefingNow && currentDisplay === LIVE_DISPLAY) briefingNow.textContent = line;
-    },
-    finished() {
-      if (token !== speechToken) return;
-      voiceBusy = false;
-      lastSpokenAt = Date.now();
-      panel?.removeAttribute("data-speaking");
-      pumpSpeech();
-      noteSpeechChange();
-    }
-  };
-  if (geminiReady) geminiSpeak(item, text, token, voice);
-  else if (lang === "as" && !pickVoice("as")?.lang?.toLowerCase().startsWith("as")) voice.finished();
-  else browserSpeak(item, text, voice);
-}
-
-function browserSpeak(item, text, { started, finished }) {
-  if (!canSpeak) return finished();
-  const utter = new SpeechSynthesisUtterance(text);
-  const voice = pickVoice(lang);
-  utter.lang = voice?.lang || VOICE_LANGS[lang];
-  utter.voice = voice || undefined;
-  utter.rate = item.kind === "read" ? 0.9 : 1;
-  utter.onstart = () => started(item.text);
-  utter.onend = finished;
-  utter.onerror = finished;
-  speechSynthesis.speak(utter);
-}
-
-async function geminiSpeak(item, text, token, voice) {
-  voiceAbort?.abort();
-  const controller = new AbortController();
-  voiceAbort = controller;
+async function sendReport() {
+  const { preset } = $("reportDialog");
+  const siteId = $("reportSite").value;
+  const onCamera = run.site === siteId && camera.active;
   try {
-    const response = await fetch("/api/voice", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text, kind: item.kind, lang }),
-      signal: controller.signal
-    });
-    const reply = await response.json();
-    if (!response.ok) throw new Error(reply.error || `voice ${response.status}`);
-    if (token !== speechToken) return;
-    speaker.onplay = () => voice.started(reply.line);
-    speaker.onended = voice.finished;
-    speaker.onerror = voice.finished;
-    speaker.src = `data:${reply.mimeType};base64,${reply.audio}`;
-    noteSaid(item.text, reply.line);
-    await speaker.play();
+    const picture = onCamera ? await still($("video")) : null;
+    const { incident } = await api("/incidents", { method: "POST", body: {
+      type: $("reportType").value, siteId, severity: $("reportSeverity").value, evidence: $("reportText").value,
+      source: preset.source || "operator", confidence: preset.confidence ?? null, position: onCamera ? phonePosition() : undefined
+    } });
+    if (picture && !incident.hasSnapshot) await api(`/incidents/${incident.id}/snapshot`, { method: "PUT", jpeg: picture }).catch(() => {});
+    mergeIncident(state.incidents.find((item) => item.id === incident.id) || incident);
+    showIncident(incident.id);
   } catch (error) {
-    if (error.name === "AbortError" || token !== speechToken) return;
-    if (lang === "as" && !pickVoice("as")?.lang?.toLowerCase().startsWith("as")) {
-      console.warn("[CivicLens] Gemini voice failed:", error.message);
-      if (voiceNote) voiceNote.textContent = "Assamese voice paused. Gemini's free daily limit is full, so this line stayed silent.";
-      voice.finished();
-      return;
-    }
-    console.warn("[CivicLens] Gemini voice failed, using the browser voice:", error.message);
-    browserSpeak(item, text, voice);
+    toast(error.message, "error");
   }
 }
 
-function noteSaid(draft, said) {
-  const entry = transcript.find((item) => item.line === draft);
-  if (entry) entry.said = said;
-  const saved = session?.transcript.findLast((item) => item.line === draft);
-  if (saved) {
-    saved.said = said;
-    saveSession(session);
+async function checkScene() {
+  const box = $("sceneCheck");
+  const button = $("checkBtn");
+  const checked = prefs.site;
+  button.disabled = true;
+  box.hidden = false;
+  box.replaceChildren(el("p", {}, "Checking this picture for accidents, fire, flooding and other hazards."));
+  try {
+    const picture = await still($("video"), 1280, 0.85);
+    if (!picture) throw new Error("There is no picture to check yet");
+    const reply = await api("/assess", { method: "POST", jpeg: picture });
+    box.replaceChildren(
+      el("div", { class: "row" }, el("b", {}, "AI scene check"), el("span", { class: "badge" }, `${clock(Date.now(), true)} · ${reply.model}`), reply.visibility === "clear" ? null : el("span", { class: "badge", data: { tone: "medium" } }, `Visibility ${reply.visibility}`)),
+      el("p", {}, reply.summary),
+      reply.hazards.length ? el("ul", {}, reply.hazards.map((item) => el("li", {}, el("span", {}, el("b", {}, `${item.title} · ${percent(item.confidence)}`), el("br"), item.evidence),
+        el("button", { type: "button", onclick: () => openReport({ ...item, siteId: checked, source: "scene-check" }) }, "Open incident")))) : el("p", { class: "hint" }, "No hazards found in this picture. This is an AI reading of one still, so keep watching the feed.")
+    );
+  } catch (error) {
+    box.replaceChildren(el("p", { class: "error" }, error.message));
   }
-  paintBriefing();
+  paintStage();
 }
 
-function openDisplay(displayId) {
-  const name = DISPLAYS[displayId];
-  if (!name || !enlargeDialog) return;
-  currentDisplay = displayId;
-  enlargeTitle.textContent = name;
-  unlockSpeech();
-  if (displayId !== LIVE_DISPLAY) {
-    placeAnnounced = false;
-    stopVoice();
-  }
-  paintBriefing();
-  if (displayId === LIVE_DISPLAY) {
-    enlargeStage.replaceChildren(videoEl);
-    enlargedHint.hidden = false;
-    enlargeNote.textContent = "Live webcam. Close to put it back on the wall. The other displays have no camera.";
-    speechMemory = blankSpeech();
-    if (latestBrief) absorb(latestBrief);
-  } else {
-    const empty = document.createElement("p");
-    empty.className = "stage-empty";
-    empty.textContent = "No live source";
-    enlargeStage.replaceChildren(empty);
-    enlargeNote.textContent = `This display has no live source. Only ${DISPLAYS[LIVE_DISPLAY]} uses the webcam.`;
-  }
-  if (!enlargeDialog.open) enlargeDialog.showModal();
+// ---- Settings
+async function fillSources() {
+  const cameras = await listCameras();
+  const options = [["", "Default camera on this device"], ...cameras.map((item) => [item.id, item.label]), ...(state.rtspSites.length ? [["fixed", `Fixed camera at the site (${state.rtspSites.length} set up)`]] : [])];
+  $("sourceSelect").replaceChildren(...options.map(([value, label]) => el("option", { value }, label)));
+  if (prefs.source && !options.some(([value]) => value === prefs.source)) prefs.source = "";
+  $("sourceSelect").value = prefs.source;
 }
-
-function closeEnlarge() {
-  if (videoEl.parentElement !== liveStage) liveStage.insertBefore(videoEl, enlargedHint);
-  enlargedHint.hidden = true;
-  enlargeDialog.close();
-}
-
-document.querySelectorAll(".tile").forEach((tile) => {
-  tile.addEventListener("click", () => openDisplay(tile.dataset.display));
-  tile.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    openDisplay(tile.dataset.display);
-  });
-});
-
-document.getElementById("enlargeClose").addEventListener("click", closeEnlarge);
-enlargeDialog.addEventListener("close", () => {
-  if (videoEl.parentElement !== liveStage) liveStage.insertBefore(videoEl, enlargedHint);
-  enlargedHint.hidden = true;
-  currentDisplay = null;
-  placeAnnounced = false;
-  speechMemory = blankSpeech();
-  shownLine = "";
-  stopVoice();
-});
-
-if (voiceToggle) {
-  if (!canSpeak) voiceToggle.hidden = true;
-  voiceToggle.addEventListener("click", () => {
-    voiceOn = !voiceOn;
-    voiceToggle.setAttribute("aria-pressed", String(voiceOn));
-    voiceToggle.textContent = voiceOn ? "Voice on" : "Voice off";
-    if (!voiceOn) stopVoice();
-    else pumpSpeech();
+function bind(id, key, { number, on = "change", then } = {}) {
+  const input = $(id);
+  if (input.type === "checkbox") input.checked = prefs[key];
+  else input.value = String(prefs[key]);
+  input.addEventListener(on, () => {
+    prefs[key] = input.type === "checkbox" ? input.checked : number ? Number(input.value) : input.value;
+    savePrefs();
+    then?.();
   });
 }
-const NATURAL = /natural|neural|online|premium|enhanced|google/i;
-const FEMALE = /samantha|neerja|swara|lekha|kiyara|yashica|priyom|aditi|veena|victoria|karen|moira|serena|fiona|tessa|kathy|allison|ava|susan|female/i;
-
-function bestOf(voices) {
-  return voices.find((item) => NATURAL.test(item.name) && FEMALE.test(item.name))
-    || voices.find((item) => NATURAL.test(item.name))
-    || voices.find((item) => FEMALE.test(item.name))
-    || voices[0]
-    || null;
-}
-
-function pickVoice(code) {
-  const voices = canSpeak ? speechSynthesis.getVoices() : [];
-  const tagged = (prefix) => voices.filter((item) => item.lang.toLowerCase().replace("_", "-").startsWith(prefix));
-  if (code === "en") {
-    const english = [...tagged("en-in"), ...tagged("en")];
-    return english.find((item) => NATURAL.test(item.name) && FEMALE.test(item.name))
-      || english.find((item) => /samantha/i.test(item.name))
-      || english.find((item) => FEMALE.test(item.name))
-      || bestOf(english);
+function setupSettings() {
+  bind("resolution", "resolution");
+  bind("fps", "fps", { number: true });
+  bind("shareLocation", "shareLocation");
+  bind("profile", "profile");
+  bind("region", "region");
+  bind("timeout", "timeout", { number: true });
+  bind("privacy", "privacy");
+  bind("plates", "plates");
+  $("sourceSelect").addEventListener("change", (event) => { prefs.source = event.target.value; prefs.facing = ""; savePrefs(); paintStage(); });
+  const { custom } = prefs;
+  $("custom").checked = custom.on;
+  $("customFields").hidden = !custom.on;
+  $("custom").addEventListener("change", (event) => { custom.on = event.target.checked; $("customFields").hidden = !custom.on; savePrefs(); });
+  for (const [id, key] of [["cWorkspace", "workspaceName"], ["cWorkflow", "workflowId"], ["cInput", "imageInputName"], ["cStream", "streamOutputNames"], ["cData", "dataOutputNames"]]) {
+    $(id).value = custom[key];
+    $(id).addEventListener("change", () => { custom[key] = $(id).value.trim(); savePrefs(); });
   }
-  if (code === "as") return bestOf(tagged("as"));
-  return bestOf(tagged(code));
+  $("rules").replaceChildren(...Object.entries(RULES).map(([id, rule]) => el("label", { class: "check" },
+    el("input", { type: "checkbox", checked: prefs.rules[id], onchange: (event) => { prefs.rules[id] = event.target.checked; savePrefs(); } }), el("span", {}, rule.label, el("small", {}, rule.detail)))));
+  $("agencies").replaceChildren(
+    ...state.agencies.map((agency) => el("div", { class: "agency" }, icon(agency.id), el("span", {}, el("b", {}, agency.name), el("small", {}, agency.phone ? `${agency.role} · call ${agency.phone}` : `${agency.role} · no number set`)),
+      el("span", { class: "badge", data: { tone: agency.connected ? "good" : "" } }, agency.connected ? "Connected" : "Log only"))),
+    el("p", { class: "hint" }, state.dispatchLive ? "Live dispatch is on. Connected agencies receive a message when an operator confirms." : "Live dispatch is off. Dispatches are recorded here and no agency is contacted."));
+  $("siteForms").replaceChildren(...state.sites.map((item) => {
+    const name = el("input", { value: item.name, maxlength: "60" });
+    const capacity = el("input", { type: "number", min: "2", max: "500", value: String(item.capacity) });
+    const crowd = el("input", { type: "number", min: "3", max: "1000", value: String(item.crowdLimit) });
+    const isAdmin = state.user.role === "admin";
+    for (const input of [name, capacity, crowd]) input.disabled = !isAdmin;
+    return el("form", { class: "site-form", onsubmit: async (event) => {
+      event.preventDefault();
+      try {
+        await changeSite(item.id, { name: name.value, capacity: Number(capacity.value), crowdLimit: Number(crowd.value) });
+        toast(`${name.value} saved`);
+      } catch (error) { toast(error.message, "error"); }
+    } }, el("label", {}, "Site", name), el("label", {}, "Car spaces", capacity), el("label", {}, "Crowd limit", crowd), isAdmin ? el("button", {}, "Save") : null);
+  }));
+  const yes = (on, good, bad) => el("dd", {}, el("span", { class: "badge", data: { tone: on ? "good" : "medium" } }, on ? good : bad));
+  $("system").replaceChildren(
+    el("dt", {}, "Detection"), yes(state.capabilities.inference, "Roboflow key set", "Needs ROBOFLOW_API_KEY"),
+    el("dt", {}, "Scene check and voice"), yes(state.capabilities.gemini, "Gemini key set", "Needs GEMINI_API_KEY"),
+    el("dt", {}, "Map"), yes(Boolean(state.maps.key), "Google Maps key set", "OpenStreetMap, no Google key"),
+    el("dt", {}, "Storage"), yes(state.storage.durable, "Saved to disk", "Memory only, lost on restart"),
+    el("dt", {}, "Dispatch"), yes(state.dispatchLive, "Live", "Log only"),
+    el("dt", {}, "Vision model"), el("dd", {}, el("code", {}, state.capabilities.visionModel)));
 }
 
-function describeVoice() {
-  if (!voiceNote) return;
-  if (geminiReady) {
-    voiceNote.textContent = lang === "as"
-      ? "Voice: Gemini, in Assamese. The words are not rewritten, so Bengali does not slip in."
-      : "Voice: Gemini. It speaks the commentary as written. The browser voice takes over if a request fails.";
-    return;
-  }
-  if (!canSpeak) {
-    voiceNote.textContent = "This browser cannot speak. The transcript still updates.";
-    return;
-  }
-  const voice = pickVoice(lang);
-  if (!voice) voiceNote.textContent = `No ${voiceLang.selectedOptions[0].textContent} voice on this device. Try Chrome or Edge, or read the transcript.`;
-  else if (lang === "as" && !voice.lang.toLowerCase().startsWith("as")) voiceNote.textContent = `No Assamese voice here. Using ${voice.name}, close but not exact.`;
-  else voiceNote.textContent = `Voice: ${voice.name}`;
+// ---- Start-up
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  $("themeBtn").replaceChildren(icon(theme === "dark" ? "sun" : "moon"));
+  $("themeBtn").setAttribute("aria-label", theme === "dark" ? "Use light mode" : "Use dark mode");
+  $("themeBtn").title = $("themeBtn").getAttribute("aria-label");
+  map?.setTheme(theme === "dark");
+}
+function paintSound() {
+  $("soundBtn").replaceChildren(icon(prefs.sound ? "sound" : "mute"));
+  $("soundBtn").setAttribute("aria-label", prefs.sound ? "Turn alert sounds off" : "Turn alert sounds on");
+  $("soundBtn").title = $("soundBtn").getAttribute("aria-label");
+}
+function paintVoice() {
+  $("voiceBtn").setAttribute("aria-pressed", String(prefs.voice));
+  setText($("voiceBtn"), prefs.voice ? "Voice on" : "Voice off");
 }
 
-if (canSpeak) {
-  speechSynthesis.addEventListener("voiceschanged", describeVoice);
-  speechSynthesis.getVoices();
-}
-
-voiceLang.value = lang in VOICE_LANGS ? lang : "en";
-lang = voiceLang.value;
-const sceneSelect = document.getElementById("sceneMode");
-function describeScene() {
-  const note = document.getElementById("sceneNote");
-  if (!note) return;
-  note.textContent = sceneMode === "traffic"
-    ? "Traffic: helmets, vehicles, plates, and rickshaws. Use this when the camera faces a road."
-    : "Everyday: people, animals, and objects. Helmets, cars, and plates stay off.";
-}
-if (sceneSelect) {
-  sceneSelect.value = sceneMode;
-  sceneSelect.addEventListener("change", () => {
-    sceneMode = sceneSelect.value === "traffic" ? "traffic" : "normal";
-    localStorage.setItem("civiclens.scene", sceneMode);
-    stopVoice();
-    speechMemory = blankSpeech();
-    shownLine = "";
-    activeConnection?.reconfigureOutputs?.({
-      streamOutput: [sceneMode === "traffic" ? (exampleInputs.streamOutput?.value || "labels") : "everyday"],
-      dataOutput: sceneMode === "traffic"
-        ? ["predictions", "count", "text", "helmets", "totos", "autos", "riders"]
-        : ["predictions", "count", "text"]
+function route() {
+  const name = viewName();
+  for (const section of document.querySelectorAll("[data-view]")) section.hidden = section.dataset.view !== name;
+  for (const link of document.querySelectorAll("nav a")) link.toggleAttribute("aria-current", link.hash === `#${name}`);
+  // One map serves both views. It moves between them, so Google counts one map load per visit.
+  const spot = name === "map" ? $("bigMap") : name === "operations" ? $("miniMap") : null;
+  if (spot && !map) {
+    const host = el("div", { class: "map-host" });
+    spot.append(host);
+    map = new SiteMap(host, {
+      maps: state.maps, dark: document.documentElement.dataset.theme === "dark",
+      onSite: (id) => { selectSite(id); toast(`${site(id).name} selected`); }, onIncident: showIncident, onMove: movePin,
+      onProvider(provider, reason) {
+        $("mapTraffic").hidden = provider !== "google";
+        setText($("miniNote"), provider === "google" ? "Google Maps, live traffic" : "OpenStreetMap");
+        setText($("mapNote"), provider === "google" ? "Google Maps with live traffic. Dashed pins are approximate until someone sets the real spot."
+          : reason === "refused" ? "Google Maps refused the key, so this is OpenStreetMap. Check the key's billing and allowed websites."
+            : "OpenStreetMap. Add GOOGLE_MAPS_API_KEY on the server for Google Maps with live traffic.");
+      }
     });
-    describeScene();
-    if (latestBrief?.payload) receiveFrame(latestBrief.payload, latestBrief.errors || []);
-  });
-}
-describeScene();
-voiceLang.addEventListener("change", () => {
-  lang = voiceLang.value;
-  localStorage.setItem("civiclens.lang", lang);
-  stopVoice();
-  speechMemory = blankSpeech();
-  shownLine = "";
-  describeVoice();
-  if (latestBrief?.payload) receiveFrame(latestBrief.payload, latestBrief.errors);
-});
-describeVoice();
-paintSessions();
-
-const fullBtn = document.getElementById("enlargeFull");
-fullBtn.addEventListener("click", async () => {
-  if (document.fullscreenElement) {
-    await document.exitFullscreen();
-    return;
+  } else if (spot && map.box.parentElement !== spot) {
+    spot.append(map.box);
+    requestAnimationFrame(() => { map.resize(); map.showAll(); });
   }
+  if (name === "settings") paintSessions();
+  paintAll();
+  window.scrollTo(0, 0);
+}
+
+let events = null;
+let pulse = [];
+async function refresh() {
+  const next = await api("/state");
+  Object.assign(state, next, { nodes: new Map(next.nodes.map((node) => [node.siteId, node])) });
+}
+function listen() {
+  events?.close();
+  events = new EventSource("/api/events");
+  let first = true;
+  events.addEventListener("open", async () => {
+    $("link").dataset.state = "up";
+    setText($("link"), "Connected");
+    // Anything that happened while the stream was down is in the full state.
+    if (!first) await refresh().then(paintAll).catch(() => {});
+    first = false;
+  });
+  events.addEventListener("error", () => {
+    $("link").dataset.state = "down";
+    setText($("link"), "Reconnecting");
+    // A stream that ends because the session ended would otherwise retry forever.
+    if (events.readyState === EventSource.CLOSED) setTimeout(() => api("/session").then(({ user }) => (user ? listen() : location.reload())).catch(() => listen()), 3000);
+  });
+  events.addEventListener("incident", (event) => {
+    const incident = JSON.parse(event.data);
+    const known = state.incidents.find((item) => item.id === incident.id);
+    mergeIncident(incident);
+    if (!known || (incident.escalated && !known.escalated)) {
+      chime(incident.severity);
+      toast(`${known ? "Not acknowledged" : "New alert"}: ${incident.title}, ${incident.siteName}`, incident.severity === "critical" ? "error" : "info");
+    }
+  });
+  events.addEventListener("node", (event) => {
+    const node = JSON.parse(event.data);
+    const look = (item) => (item ? `${item.by}${item.hasFrame}` : "");
+    const before = look(state.nodes.get(node.siteId));
+    if (node.ended) state.nodes.delete(node.siteId);
+    else {
+      state.nodes.set(node.siteId, node);
+      if (run.site !== node.siteId) addHistory(node.siteId, node.metrics);
+    }
+    if (before !== look(state.nodes.get(node.siteId))) paintStage();
+    if (viewName() === "map") paintSites();
+    paintMap();
+    run.dirty = true;
+  });
+  events.addEventListener("site", (event) => mergeSite(JSON.parse(event.data)));
+}
+
+const every = (ms, work) => pulse.push(setInterval(work, ms));
+function open() {
+  $("login").hidden = true;
+  $("shell").hidden = false;
+  setText($("who"), state.user.name === "local" ? "Local admin" : `${state.user.name}, ${state.user.role}`);
+  $("signOut").hidden = state.user.name === "local";
+  if (!state.sites.some((item) => item.id === prefs.site)) prefs.site = state.sites[0].id;
+  const siteOptions = () => state.sites.map((item) => el("option", { value: item.id }, item.name));
+  $("siteSelect").replaceChildren(...siteOptions());
+  $("reportSite").replaceChildren(...siteOptions());
+  $("filterSite").replaceChildren(el("option", { value: "" }, "All sites"), ...siteOptions());
+  $("reportType").replaceChildren(...Object.entries(state.incidentTypes).map(([id, type]) => el("option", { value: id }, type.title)));
+  $("reportSeverity").replaceChildren(...SEVERITY_ORDER.map((item) => el("option", { value: item }, item[0].toUpperCase() + item.slice(1))));
+  const warnings = [
+    !state.capabilities.inference && "Detection is off until ROBOFLOW_API_KEY is set on the server.",
+    !state.storage.durable && "Incidents are in memory only and will be lost on restart. Check DATA_DIR."
+  ].filter(Boolean);
+  $("banner").hidden = !warnings.length;
+  $("banner").replaceChildren(...warnings.map((text) => el("span", {}, text)));
+  voice.gemini = state.capabilities.gemini;
+  voice.on = prefs.voice;
+  voice.lang = $("langSelect").value = prefs.lang;
+  voice.describe();
+  $("mapEdit").hidden = state.user.role !== "admin";
+  setupSettings();
+  fillSources();
+  paintVoice();
+  listen();
+  route();
+  const tick = () => setText($("clock"), `${clock(Date.now(), true)} IST`);
+  tick();
+  every(1000, tick);
+  every(400, () => {
+    if (!run.dirty || document.hidden) return;
+    run.dirty = false;
+    if (viewName() === "operations") paintLive();
+  });
+  every(2000, () => { sendTelemetry(); if (viewName() === "operations") paintWall(); });
+  every(5000, async () => {
+    if (run.sessionDirty && run.session) saveSession(run.session), run.sessionDirty = false;
+    if (camera.active) run.rtt = await camera.roundTrip();
+    if (viewName() === "settings" && run.payload) {
+      setText($("rawCount"), `${run.frames} frames this session. Latest:`);
+      setText($("raw"), JSON.stringify(run.payload, null, 2).slice(0, 20000));
+    }
+  });
+  every(30000, paintQueue);
+}
+
+function showLogin(configured) {
+  pulse.forEach(clearInterval);
+  pulse = [];
+  events?.close();
+  if (run.site) stop();
+  if (drawer.open) drawer.close();
+  $("shell").hidden = true;
+  $("login").hidden = false;
+  $("loginSetup").hidden = configured;
+  $("loginForm").querySelector("button").disabled = !configured;
+  if (configured) $("loginName").focus();
+}
+whenSignedOut(() => { if ($("login").hidden) showLogin(true); });
+
+$("loginForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("loginError").hidden = true;
   try {
-    await enlargeStage.requestFullscreen();
-    await screen.orientation?.lock?.("landscape").catch(() => {});
+    await api("/login", { method: "POST", body: { name: $("loginName").value, password: $("loginPassword").value } });
+    // A clean load leaves nothing on screen from whoever was signed in before.
+    location.reload();
+  } catch (error) {
+    $("loginError").hidden = false;
+    setText($("loginError"), error.message);
+  }
+});
+$("signOut").addEventListener("click", async () => {
+  await stop();
+  await api("/logout", { method: "POST" }).catch(() => {});
+  location.reload();
+});
+
+$("startBtn").addEventListener("click", start);
+$("stopBtn").addEventListener("click", stop);
+$("siteSelect").addEventListener("change", (event) => selectSite(event.target.value));
+for (const button of document.querySelectorAll("[data-mode]")) button.addEventListener("click", () => {
+  if (prefs.mode === button.dataset.mode) return;
+  prefs.mode = button.dataset.mode;
+  savePrefs();
+  paintStage();
+  // Each scene runs its own set of models, so a running camera has to reconnect.
+  restart();
+});
+$("checkBtn").addEventListener("click", checkScene);
+$("flipBtn").addEventListener("click", () => {
+  prefs.facing = prefs.facing === "user" ? "environment" : "user";
+  savePrefs();
+  paintStage();
+  restart();
+});
+function turnPicture() {
+  const stage = $("stage");
+  $("video").dataset.turn = prefs.turn ? String(prefs.turn) : "";
+  // Turned a quarter, the picture's width runs along the stage's height.
+  $("video").style.setProperty("--turned-w", `${stage.clientHeight}px`);
+  $("video").style.setProperty("--turned-h", `${stage.clientWidth}px`);
+  $("rotateBtn").setAttribute("aria-label", `Rotate the picture. Now at ${prefs.turn} degrees`);
+}
+$("rotateBtn").addEventListener("click", () => { prefs.turn = (prefs.turn + 90) % 360; savePrefs(); turnPicture(); });
+new ResizeObserver(turnPicture).observe($("stage"));
+$("fullBtn").addEventListener("click", async () => {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  try {
+    await $("stage").requestFullscreen();
   } catch {
-    // iPhone Safari only allows fullscreen on the video element itself.
-    videoEl.webkitEnterFullscreen?.();
+    // iPhone Safari only allows full screen on the video itself.
+    $("video").webkitEnterFullscreen?.();
   }
 });
-document.addEventListener("fullscreenchange", () => {
-  fullBtn.textContent = document.fullscreenElement ? "Exit full view" : "Full view";
+$("reportBtn").addEventListener("click", () => openReport());
+$("reportBtn2").addEventListener("click", () => openReport());
+$("reportType").addEventListener("change", (event) => { $("reportSeverity").value = state.incidentTypes[event.target.value].severity; });
+$("reportCancel").addEventListener("click", () => $("reportDialog").close());
+$("reportForm").addEventListener("submit", sendReport);
+$("exportBtn").addEventListener("click", exportCsv);
+for (const id of ["filterStatus", "filterSeverity", "filterSite"]) $(id).addEventListener("change", paintIncidents);
+$("mapAll").addEventListener("click", () => map?.showAll());
+$("mapTraffic").addEventListener("click", (event) => {
+  const on = event.currentTarget.getAttribute("aria-pressed") !== "true";
+  event.currentTarget.setAttribute("aria-pressed", String(on));
+  map?.setTraffic(on);
 });
-enlargeDialog.addEventListener("click", (event) => {
-  if (event.target === enlargeDialog) closeEnlarge();
+$("mapEdit").addEventListener("click", (event) => {
+  const on = event.currentTarget.getAttribute("aria-pressed") !== "true";
+  event.currentTarget.setAttribute("aria-pressed", String(on));
+  setText(event.currentTarget, on ? "Done moving pins" : "Move pins");
+  map?.setEditing(on);
+  if (on) toast("Drag a pin to its real spot. Everyone sees the change.");
 });
-
-// Attach event listeners
-startBtn.addEventListener("click", start);
-stopBtn.addEventListener("click", stop);
-
-const TURNS = [0, 90, 180, 270];
-let turnIndex = 0;
-function rotatePicture() {
-  turnIndex = (turnIndex + 1) % TURNS.length;
-  const angle = TURNS[turnIndex];
-  videoEl.dataset.turn = angle ? String(angle) : "";
-  const label = angle ? `Rotate · ${angle}°` : "Rotate";
-  for (const button of [document.getElementById("rotateBtn"), document.getElementById("enlargeRotate")]) {
-    if (!button) continue;
-    button.textContent = label;
-    button.setAttribute("aria-label", angle
-      ? `Picture rotated ${angle} degrees. Rotate another 90 degrees.`
-      : "Rotate the picture 90 degrees.");
-  }
-}
-document.getElementById("rotateBtn").addEventListener("click", rotatePicture);
-document.getElementById("enlargeRotate").addEventListener("click", rotatePicture);
-
-let face = null;
-let flipping = false;
-function flipButtons() {
-  return [document.getElementById("flipBtn"), document.getElementById("enlargeFlip")];
-}
-function labelFace() {
-  const toFront = face !== "user";
-  const label = toFront ? "Front" : "Back";
-  const aria = toFront ? "Switch to the front camera." : "Switch to the back camera.";
-  for (const button of flipButtons()) {
-    if (!button) continue;
-    button.textContent = label;
-    button.setAttribute("aria-label", aria);
-  }
-}
-async function flipCamera() {
-  if (flipping || (startBtn.disabled && !activeConnection)) return;
-  flipping = true;
-  face = face === "user" ? "environment" : "user";
-  labelFace();
-  for (const button of flipButtons()) if (button) button.disabled = true;
-  try {
-    if (activeConnection) {
-      await stop();
-      await start();
-    }
-  } finally {
-    flipping = false;
-    for (const button of flipButtons()) if (button) button.disabled = false;
-  }
-}
-document.getElementById("flipBtn").addEventListener("click", flipCamera);
-document.getElementById("enlargeFlip").addEventListener("click", flipCamera);
-
-// Tab switching
-tabBtns.forEach(btn => {
-  btn.addEventListener("click", () => {
-    switchTab(btn.dataset.tab);
-  });
+$("themeBtn").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  settings.write("theme", next);
+  applyTheme(next);
 });
-
-// Camera selection change handler
-cameraInputs.cameraSelect.addEventListener("change", async (e) => {
-  face = null;
-  labelFace();
-  const deviceId = e.target.value;
-  if (deviceId) {
-    await getCameraCapabilities(deviceId);
-  }
+$("soundBtn").addEventListener("click", () => { prefs.sound = !prefs.sound; savePrefs(); paintSound(); chime("high"); });
+$("voiceBtn").addEventListener("click", () => {
+  prefs.voice = voice.on = !prefs.voice;
+  savePrefs();
+  paintVoice();
+  if (prefs.voice) voice.unlock();
+  else voice.stop();
 });
-
-// Initialize camera enumeration on load
-enumerateCameras();
-
-// Cleanup on page unload
-window.addEventListener("pagehide", () => {
-  if (activeConnection) {
-    activeConnection.cleanup();
-  }
+$("langSelect").addEventListener("change", (event) => {
+  prefs.lang = event.target.value;
+  savePrefs();
+  voice.stop();
+  voice.lang = prefs.lang;
+  voice.describe();
+  run.speech = {};
 });
+window.addEventListener("hashchange", () => { if (!$("shell").hidden) route(); });
+window.addEventListener("pagehide", () => { camera.stop(false); });
+window.addEventListener("resize", () => { if (!$("shell").hidden && viewName() === "operations") paintLive(); });
 
-window.addEventListener("beforeunload", () => {
-  if (activeConnection) {
-    activeConnection.cleanup();
-  }
+applyTheme(settings.read("theme", "light"));
+paintSound();
+api("/session").then(async ({ user, loginConfigured }) => {
+  if (!user) return showLogin(loginConfigured);
+  await refresh();
+  open();
+}).catch((error) => {
+  document.body.append(el("p", { class: "login error" }, el("span", { class: "login-card" }, `${error.message}. Reload the page to try again.`)));
 });
-
-// Check server health on load
-fetch('/api/health')
-  .then(res => res.json())
-  .then(data => {
-    console.log('[UI] Server health:', data);
-    geminiReady = !!data.geminiConfigured;
-    describeVoice();
-    if (!data.apiKeyConfigured) {
-      console.warn('[UI] Warning: Server API key not configured');
-    }
-  })
-  .catch(err => {
-    console.error('[UI] Failed to check server health:', err);
-  });
