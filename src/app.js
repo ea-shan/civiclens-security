@@ -654,7 +654,7 @@ let speechMemory = blankSpeech();
 const speechQueue = [];
 
 function blankSpeech() {
-  return { scene: "", mood: "", reading: "", pendingScene: "", pendingMood: "", pendingReading: "" };
+  return { scene: "", reading: "", pendingScene: "", pendingReading: "" };
 }
 const transcript = [];
 const frameChunks = new Map();
@@ -868,7 +868,7 @@ function paintBriefing() {
     briefingTime.textContent = "";
     briefingCards.replaceChildren();
   } else {
-    const line = [latestBrief.scene, latestBrief.mood].filter(Boolean).join(" ") || latestBrief.headline;
+    const line = latestBrief.scene || latestBrief.headline;
     if (briefingNow.textContent !== line) briefingNow.textContent = line;
     briefingTime.textContent = latestBrief.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     paintCards(latestBrief.cards || []);
@@ -903,7 +903,7 @@ function stopVoice() {
 }
 
 function speechText() {
-  return [latestBrief?.scene, latestBrief?.mood].filter(Boolean).join(" ");
+  return latestBrief?.scene || "";
 }
 
 function briefKey() {
@@ -921,7 +921,7 @@ function absorb(brief) {
     if (transcript.length > 12) transcript.length = 12;
     logToSession("transcript", { kind: line.kind, line: line.text, alerts: brief.alerts || [], seen: brief.facts });
   }
-  if (plan.lines.some((line) => line.kind === "scene" || line.kind === "mood")) noteSpeechChange();
+  if (plan.lines.some((line) => line.kind === "scene")) noteSpeechChange();
   if (reads.length) enqueue(reads);
   paintBriefing();
 }

@@ -208,7 +208,7 @@ async function speakLine(line, lang) {
 /**
  * POST /api/voice
  *
- * Request body: { text, kind: "scene" | "mood" | "read", lang: "en" | "hi" | "as" }
+ * Request body: { text, kind: "scene" | "read", lang: "en" | "hi" | "as" }
  * Response: { line, audio (base64), mimeType }
  * The line is spoken as written. A text rewrite was the delay, and it turned Assamese into Bengali.
  */

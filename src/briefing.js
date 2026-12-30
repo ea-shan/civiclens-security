@@ -16,18 +16,6 @@ function label(key) {
 
 export const LANGUAGES = { en: "English", hi: "हिन्दी", as: "অসমীয়া" };
 
-const FEELINGS = {
-  angry: { hi: "गुस्से में", as: "খঙাল" },
-  happy: { hi: "खुश", as: "সুখী" },
-  sad: { hi: "उदास", as: "দুখী" },
-  confused: { hi: "उलझन में", as: "বিভ্ৰান্ত" },
-  neutral: { hi: "शांत", as: "শান্ত" },
-  fearful: { hi: "डरा हुआ", as: "ভয়াতুৰ" },
-  disgusted: { hi: "नाराज़", as: "বিৰক্ত" },
-  surprised: { hi: "हैरान", as: "আচৰিত" },
-  smiling: { hi: "मुस्कुराता", as: "হাঁহিমুখীয়া" }
-};
-
 // en: [one, many] (default adds "s"), hi: noun, as: [noun, classifier] (default "টা").
 // quiet rows show on cards but are never spoken; alert rows lead the commentary.
 const VOCAB = {
@@ -75,11 +63,7 @@ const ALIASES = {
   "double rider": "two riders",
   "triple rider": "three riders",
   "e rickshaw": "e-rickshaw",
-  tv: "TV",
-  smile: "smiling",
-  fear: "fearful",
-  disgust: "disgusted",
-  surprise: "surprised"
+  tv: "TV"
 };
 
 export const GROUPS = [
@@ -88,7 +72,6 @@ export const GROUPS = [
   ["bikes", "Bikes and riders"],
   ["rickshaws", "Rickshaws"],
   ["vehicles", "Vehicles"],
-  ["faces", "Faces"],
   ["objects", "Objects"]
 ];
 
@@ -96,7 +79,6 @@ const SAY = {
   en: {
     see: ["Right now I can see {}.", "Looks like {} in view.", "I'm seeing {}.", "I can spot {}."],
     alert: "Heads up, {}.",
-    face: ["The face looks {}.", "The faces look {}."],
     read: "It reads: {}",
     objects: (n) => `${n} ${n === 1 ? "object" : "objects"} in frame.`,
     clear: "Clear frame.",
@@ -105,7 +87,6 @@ const SAY = {
   hi: {
     see: ["अभी कैमरे में {}।", "यहाँ नज़र आ रहा है: {}।", "देखिए, सामने {}।"],
     alert: "ध्यान दीजिए, {}।",
-    face: ["चेहरा {} लग रहा है।", "चेहरे {} लग रहे हैं।"],
     read: "लिखा है: {}",
     objects: (n) => `फ्रेम में ${n} चीज़ें।`,
     clear: "फ्रेम खाली है।",
@@ -114,7 +95,6 @@ const SAY = {
   as: {
     see: ["এতিয়া মই {} দেখিছোঁ।", "ইয়াত {} দেখা গৈছে।", "চাওক, সন্মুখত {}।"],
     alert: "সাৱধান, {}।",
-    face: ["মুখখন {} যেন লাগিছে।", "মুখবোৰ {} যেন লাগিছে।"],
     read: "লিখা আছে: {}",
     objects: (n) => `ফ্ৰেমত ${n} টা বস্তু।`,
     clear: "ফ্ৰেম খালী।",
@@ -138,18 +118,6 @@ function spokenName(name) {
   if (ALIASES[text]) return ALIASES[text];
   if (text.includes("rickshaw")) return text.startsWith("e ") ? "e-rickshaw" : "auto rickshaw";
   return text;
-}
-
-function moodLine(feelings, lang) {
-  if (!feelings.length) return "";
-  const total = feelings.reduce((sum, [, count]) => sum + count, 0);
-  const names = [];
-  for (const [name] of feelings) {
-    const word = lang === "en" ? name : FEELINGS[name]?.[lang] || name;
-    if (!names.includes(word)) names.push(word);
-  }
-  // ponytail: one line for every face; split per box if two people need separate lines
-  return fill(SAY[lang].face[total > 1 ? 1 : 0], joinAnd(names, lang));
 }
 
 function plural(name) {
@@ -181,15 +149,6 @@ const TRAFFIC_NAMES = new Set([
   "auto rickshaw", "e-rickshaw", "overcrowded e-rickshaw"
 ]);
 
-// ponytail: pixel boxes use 72px; 0–1 boxes use 0.15 of the frame. Only a close face is worth saying.
-function faceInFocus(item) {
-  if (!FEELINGS[item.name]) return false;
-  const span = Math.max(Number(item.width) || 0, Number(item.height) || 0);
-  if (span <= 0) return false;
-  const close = span > 1.5 ? span >= 72 : span >= 0.15;
-  return close && (item.confidence == null || item.confidence >= 0.4);
-}
-
 // ponytail: an e-rickshaw seats 4 plus the driver; counts person centres inside its box.
 // Hidden passengers undercount, so it misses more than it false-alarms. Upgrade: train an "overcrowded" class.
 const TOTO_LIMIT = 5;
@@ -204,7 +163,6 @@ function overcrowdedTotos(detections) {
 
 function groupOf(name) {
   if (VOCAB[name]?.alert) return "alerts";
-  if (FEELINGS[name]) return "faces";
   return VOCAB[name]?.group || "objects";
 }
 
@@ -344,13 +302,8 @@ export function describeInference(payload, place = "This camera", { lang = "en",
   const tallies = new Map();
   for (const { name } of found.detections) tallies.set(name, (tallies.get(name) || 0) + 1);
   const spoken = [...tallies].filter(([name]) => !ignored.has(name) && !VOCAB[name]?.quiet);
-  const focused = new Map();
-  for (const item of found.detections) {
-    if (!faceInFocus(item) || ignored.has(item.name)) continue;
-    focused.set(item.name, (focused.get(item.name) || 0) + 1);
-  }
   const warnings = spoken.filter(([name]) => VOCAB[name]?.alert);
-  const things = spoken.filter(([name]) => !FEELINGS[name] && !VOCAB[name]?.alert);
+  const things = spoken.filter(([name]) => !VOCAB[name]?.alert);
   const facts = [...tallies].map(([name, count]) => `${name}: ${count}`);
   for (const [key, on] of found.flags) facts.push(`${label(key)}: ${on ? "yes" : "no"}`);
 
@@ -378,12 +331,11 @@ export function describeInference(payload, place = "This camera", { lang = "en",
   }
   if (extra.length) lines.push(sentence(joinAnd(extra, lang)));
   const scene = lines.join(" ");
-  const mood = moodLine([...focused], lang);
   const reading = readText(found.texts);
   if (reading) facts.push(`text: ${reading}`);
 
   const heard = found.detections.length + found.numbers.length + found.flags.length + found.texts.length > 0;
-  const said = [scene, mood, reading ? sentence(fill(say.read, reading)) : ""].filter(Boolean).join(" ");
+  const said = [scene, reading ? sentence(fill(say.read, reading)) : ""].filter(Boolean).join(" ");
   const headline = said || (heard ? say.clear : "No inference yet.");
   const cards = buildCards(found.detections, ignored);
   return {
@@ -391,7 +343,6 @@ export function describeInference(payload, place = "This camera", { lang = "en",
     spoken: `${place}. ${headline}`,
     facts,
     scene,
-    mood,
     reading,
     cards,
     alerts: alertList,
@@ -432,10 +383,8 @@ function freshReading(said, next) {
 export function nextLines(memory, brief) {
   const state = {
     scene: memory?.scene || "",
-    mood: memory?.mood || "",
     reading: memory?.reading || "",
     pendingScene: memory?.pendingScene || "",
-    pendingMood: memory?.pendingMood || "",
     pendingReading: memory?.pendingReading || ""
   };
   const lines = [];
@@ -447,7 +396,6 @@ export function nextLines(memory, brief) {
     state[pendingKey] = "";
   };
   hold("scene", "pendingScene", brief?.scene, "scene");
-  hold("mood", "pendingMood", brief?.mood, "mood");
 
   const reading = brief?.reading || "";
   if (reading && reading !== state.reading) {
@@ -539,8 +487,8 @@ async function checkBriefing() {
 
   const hindi = describeInference({ predictions: [{ class: "car" }, { class: "person" }, { class: "person" }], helmets: [{ class: "Without Helmet" }] }, "Dhansiri ghat", { lang: "hi" });
   if (!hindi.scene.startsWith("ध्यान दीजिए, एक बिना हेलमेट सवार।") || !hindi.scene.includes("एक कार और 2 व्यक्ति")) throw new Error(hindi.scene);
-  const assamese = describeInference({ predictions: [{ class: "car" }, { class: "person" }, { class: "person" }], emotions: [{ class: "Happy", width: 140, height: 160, confidence: 0.9 }] }, "Dhansiri ghat", { lang: "as" });
-  if (!assamese.scene.includes("এখন গাড়ী আৰু 2 জন মানুহ") || assamese.mood !== "মুখখন সুখী যেন লাগিছে।") throw new Error(`${assamese.scene} ${assamese.mood}`);
+  const assamese = describeInference({ predictions: [{ class: "car" }, { class: "person" }, { class: "person" }] }, "Dhansiri ghat", { lang: "as" });
+  if (!assamese.scene.includes("এখন গাড়ী আৰু 2 জন মানুহ")) throw new Error(assamese.scene);
   if (describeInference({ text: "Civic Lens Ward office" }, "x", { lang: "hi" }).headline !== "लिखा है: Civic Lens Ward office.") throw new Error("hindi reading");
 
   const marked = describeInference({ predictions: [{ class: "car", confidence: 0.4 }, { class: "person" }] }, "x", { ignored: new Set(["car"]) });
@@ -548,15 +496,6 @@ async function checkBriefing() {
   const carRow = marked.cards.find((card) => card.id === "vehicles").rows[0];
   if (!carRow.wrong || carRow.confidence !== 0.4) throw new Error(JSON.stringify(carRow));
 
-  const mood = describeInference({
-    predictions: [{ class: "person" }],
-    emotions: [{ class: "Happy", width: 120, height: 140 }, { class: "Angry", width: 90, height: 100 }]
-  }, "Dhansiri ghat");
-  if (!mood.scene.includes("a person")) throw new Error(mood.scene);
-  if (mood.headline !== `${mood.scene} The faces look happy and angry.`) throw new Error(mood.headline);
-  const oneFace = describeInference({ emotions: [{ class: "Sad", width: 110, height: 130 }] }, "Dhansiri ghat");
-  const distantFace = describeInference({ emotions: [{ class: "Sad", width: 20, height: 24, confidence: 0.9 }] }, "Dhansiri ghat");
-  if (distantFace.mood) throw new Error(distantFace.mood);
   const everyday = describeInference({
     predictions: [{ class: "person" }, { class: "cat" }, { class: "car" }],
     helmets: [{ class: "Without Helmet" }]
@@ -565,12 +504,9 @@ async function checkBriefing() {
   if (everyday.cards.some((card) => card.id === "bikes" || card.id === "vehicles")) throw new Error(JSON.stringify(everyday.cards));
   const asCopy = JSON.stringify(SAY.as);
   if (asCopy.includes("আমি") || asCopy.includes("এবং") || asCopy.includes("দেখছি")) throw new Error("bengali in assamese copy");
-  if (oneFace.headline !== "The face looks sad.") throw new Error(oneFace.headline);
-  if (oneFace.mood !== "The face looks sad.") throw new Error(oneFace.mood);
   const counted = describeInference({
     count: 1,
-    predictions: [{ class: "person" }],
-    emotions: [{ class: "Happy" }]
+    predictions: [{ class: "person" }]
   }, "Dhansiri ghat");
   if (counted.spoken.includes("objects")) throw new Error(counted.spoken);
 
@@ -628,16 +564,6 @@ async function checkBriefing() {
 
   let plan = nextLines({}, roomBrief);
   if (plan.lines.map((line) => line.text).join("|") !== roomBrief.scene) throw new Error(plan.lines.map((line) => line.text).join("|"));
-  plan = nextLines(plan.memory, roomBrief);
-  if (plan.lines.length) throw new Error("scene repeated");
-  const faceBrief = describeInference({
-    predictions: [{ class: "person" }, { class: "bed" }],
-    emotions: [{ class: "Happy", width: 120, height: 140 }]
-  });
-  plan = nextLines(plan.memory, faceBrief);
-  if (plan.lines.map((line) => line.text).join("|") !== "The face looks happy.") throw new Error(plan.lines.map((line) => line.text).join("|"));
-  plan = nextLines(plan.memory, faceBrief);
-  if (plan.lines.length) throw new Error("mood repeated");
   plan = nextLines(plan.memory, roomBrief);
   if (plan.lines.length) throw new Error("scene repeated");
   plan = nextLines(plan.memory, pageBrief);
