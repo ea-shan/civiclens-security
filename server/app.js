@@ -65,6 +65,44 @@ function sameOrigin(req, res, next) {
   next();
 }
 
+const istClock = (at) => new Date(at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false });
+
+export function inferenceReport(rows) {
+  const empty = () => ({ frames: 0, seen: {}, latest: [], inferred: [], recent: [] });
+  const modes = { traffic: empty(), everyday: empty(), unknown: empty() };
+  const latest = { traffic: new Map(), everyday: new Map(), unknown: new Map() };
+  const recent = { traffic: [], everyday: [], unknown: [] };
+  for (const item of rows) {
+    const mode = item.mode === 'everyday' || item.mode === 'traffic' ? item.mode : 'unknown';
+    const bucket = modes[mode];
+    bucket.frames += 1;
+    latest[mode].set(item.siteId, item);
+    recent[mode].push(item);
+    for (const [name, count] of Object.entries(item.detections || {})) {
+      const n = Number(count || 0);
+      if (n > 0) bucket.seen[name] = Math.max(bucket.seen[name] || 0, n);
+    }
+  }
+  for (const mode of Object.keys(modes)) {
+    modes[mode].latest = [...latest[mode].values()].map((item) => ({
+      at: item.at, atIst: istClock(item.at), siteId: item.siteId, mode: item.mode || 'unknown', metrics: item.metrics, detections: item.detections, helmet: item.helmet
+    }));
+    modes[mode].recent = recent[mode].slice(-8).map((item) => ({
+      atIst: istClock(item.at), siteId: item.siteId, detections: item.detections, helmet: item.helmet, risk: item.metrics?.risk || 0
+    }));
+    modes[mode].inferred = modes[mode].latest.map((item) => ({
+      siteId: item.siteId,
+      risk: item.metrics?.risk || 0,
+      density: item.metrics?.density || 0,
+      people: item.metrics?.people || 0,
+      vehicles: item.metrics?.vehicles || 0,
+      helmetOn: item.helmet?.on || 0,
+      helmetOff: item.helmet?.off || 0
+    }));
+  }
+  return modes;
+}
+
 export function createApp(config, { roboflow, gemini = createGemini(config), fetcher, store } = {}) {
   const app = express();
   const auth = createAuth({ ...config, users: store?.users?.length ? store.users : config.users });
@@ -260,10 +298,12 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
         if (typeof name === 'string' && name.length <= 80) detections[name] = number(Number(count), 500);
       }
     }
+    const mode = body.mode === 'everyday' ? 'everyday' : 'traffic';
     const node = {
       siteId: req.site.id,
       by: req.user.name,
       at: Date.now(),
+      mode,
       position,
       metrics: {
         density: number(body.metrics?.density, 100),
@@ -278,7 +318,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       frame: previous?.frame
     };
     nodes.set(req.site.id, node);
-    snaps.push({ at: node.at, siteId: node.siteId, by: node.by, metrics: node.metrics, detections, helmet: node.helmet });
+    snaps.push({ at: node.at, siteId: node.siteId, by: node.by, mode, metrics: node.metrics, detections, helmet: node.helmet });
     if (snaps.length > 400) snaps.shift();
     inferDoc.save(snaps);
     const { frame, ...open } = node;
@@ -404,8 +444,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     }
     if (name === 'latest_inferences') {
       const siteId = typeof args.siteId === 'string' ? args.siteId : '';
-      const limit = Math.min(20, Math.max(1, Number(args.limit) || 8));
-      return snaps.filter((item) => !siteId || item.siteId === siteId).slice(-limit);
+      return inferenceReport(snaps.filter((item) => !siteId || item.siteId === siteId).slice(-80));
     }
     if (name === 'camera_at') {
       const when = Date.parse(args.at);

@@ -46,8 +46,8 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'latest_inferences',
-      description: 'Read the latest camera inference snapshots, including helmet counts.',
-      parameters: { type: 'object', properties: { siteId: { type: 'string' }, limit: { type: 'integer' } } }
+      description: 'Read the latest camera inferences for both Traffic and Everyday modes, including every detected class, helmet counts, scores, and what those readings imply.',
+      parameters: { type: 'object', properties: { siteId: { type: 'string' } } }
     }
   },
   {
@@ -115,10 +115,11 @@ const SYSTEM = `You are the CivicLens agent for the Golaghat control room, built
 The proposal has two parts: an Integrated Traffic Management System and AI OCR CCTV surveillance. Ordinary CCTV records; this system detects, alerts and advises. An authorised officer verifies every alert before enforcement.
 Pilot detections: overloaded e-rickshaw, rider or pillion without a helmet, peak-hour congestion. Optional: triple riding, accident, stray cattle, waterlogging.
 You can answer from the live incident list, camera inference snapshots, saved sessions, and this proposal brief. Use tools before guessing.
+When the operator asks about cameras, detections, inferences, or what is happening, call latest_inferences. Inspect Traffic, Everyday, and unknown. List every class in seen for each mode, with peak counts, recent detections, helmet counts, scores, and what those readings imply. Use atIst. If a mode has no frames, say so. Do not omit a class that appears in seen even if the latest frame missed it.
 If the operator wants to report an incident, call draft_incident_report with the type, site and details. Tell them the form is filled and they must submit it. Never say you cannot create incidents.
 Never change an existing incident yourself. If an action is needed, call propose_incident_action and tell the operator to approve it.
-Do not identify people. Keep answers short and specific, with times in IST when you mention a camera moment. Voice commands are spoken operator requests; answer them the same way.
-Never write full incident IDs or UUIDs. Name an incident by its title, site, and short reference such as CL-1231-0001. Answer in English, Hindi, or Assamese to match the operator. No markdown. Keep spoken answers to a few short sentences.`;
+Do not identify people. Keep other answers short and specific. Camera and inference answers must report everything seen and inferred, with times from atIst. Voice commands are spoken operator requests; answer them the same way.
+Never write full incident IDs or UUIDs. Name an incident by its title, site, and short reference such as CL-1231-0001. Answer in English, Hindi, or Assamese to match the operator. No markdown. Keep spoken answers to a few short sentences, unless the operator asked for inferences, in which case name every class seen.`;
 
 export function createAgent(config, fetcher = fetch) {
   const models = [...new Set([
@@ -162,7 +163,7 @@ export function createAgent(config, fetcher = fetch) {
               let args = {};
               try { args = JSON.parse(call.function?.arguments || '{}'); } catch { args = {}; }
               const result = await runTool(call.function?.name, args);
-              messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result).slice(0, 8000) });
+              messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result).slice(0, 12000) });
             }
           }
           return { reply: 'I looked through the latest incidents and camera data. Ask me for one site or time if you want more detail.', model };
@@ -186,6 +187,7 @@ export function checkAgentTools() {
   ]);
   if (draft.type !== 'no_helmet' || draft.siteId !== 'dhansiri' || draft.severity !== 'medium') throw new Error('draft');
   if (!SYSTEM.includes('UUID') || !SYSTEM.includes('Assamese')) throw new Error('spoken');
+  if (!SYSTEM.includes('Traffic') || !SYSTEM.includes('Everyday') || !TOOLS.find((item) => item.function.name === 'latest_inferences').function.description.includes('Everyday')) throw new Error('inferences');
   console.log('agent tools ok');
 }
 

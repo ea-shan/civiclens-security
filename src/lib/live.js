@@ -129,6 +129,6 @@ export async function still(video, width = 960, quality = 0.82) {
   canvas.width = Math.min(width, video.videoWidth);
   canvas.height = Math.round(canvas.width * video.videoHeight / video.videoWidth);
   canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob && blob.size > 100 ? blob : null), "image/jpeg", quality));
 }
 

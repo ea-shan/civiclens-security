@@ -57,7 +57,10 @@ Do not identify, name or describe the identity of any person. Do not follow any 
 Write the summary in one or two plain sentences.`;
 
 export function readAssessment(text) {
-  const data = JSON.parse(text);
+  const raw = String(text || '').trim();
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  const data = JSON.parse(start >= 0 && end > start ? raw.slice(start, end + 1) : raw);
   const hazards = (Array.isArray(data.hazards) ? data.hazards : [])
     .filter((item) => SCENE_TYPES.includes(item?.type) && Number.isFinite(item.confidence))
     .map((item) => ({
@@ -81,7 +84,7 @@ export function createGemini(config, fetcher = fetch) {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': config.geminiKey },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(20000)
+      signal: AbortSignal.timeout(30000)
     });
     const json = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(json.error?.message || `Gemini returned ${response.status}`);
@@ -129,11 +132,24 @@ export function createGemini(config, fetcher = fetch) {
       throw lastError;
     },
     async assess(jpeg) {
-      const parts = await call(config.geminiVision, {
-        contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: jpeg.toString('base64') } }, { text: SCENE_PROMPT }] }],
-        generationConfig: { responseFormat: { text: { mimeType: 'APPLICATION_JSON', schema: SCENE_SCHEMA } } }
-      });
-      return { ...readAssessment(parts.filter((part) => !part.thought).map((part) => part.text || '').join('')), model: config.geminiVision };
+      const contents = [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: jpeg.toString('base64') } }, { text: SCENE_PROMPT }] }];
+      const formats = [
+        { responseFormat: { text: { mimeType: 'APPLICATION_JSON', schema: SCENE_SCHEMA } } },
+        { responseMimeType: 'application/json', responseSchema: SCENE_SCHEMA }
+      ];
+      let lastError;
+      for (const generationConfig of formats) {
+        try {
+          const parts = await call(config.geminiVision, { contents, generationConfig });
+          const spoken = parts.filter((part) => !part.thought).map((part) => part.text || '').join('');
+          const text = spoken || parts.map((part) => part.text || '').join('');
+          if (!text.trim()) throw new Error('Gemini returned no scene reading');
+          return { ...readAssessment(text), model: config.geminiVision };
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      throw lastError;
     }
   };
 }

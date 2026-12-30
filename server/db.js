@@ -293,11 +293,12 @@ async function saveSessions(pool, sessions) {
 }
 
 async function loadInferences(pool) {
-  const { rows } = await pool.query('SELECT at, site_id, by_name, metrics, detections, helmet FROM inferences ORDER BY at DESC LIMIT 400');
+  const { rows } = await pool.query('SELECT at, site_id, by_name, mode, metrics, detections, helmet FROM inferences ORDER BY at DESC LIMIT 400');
   return rows.reverse().map((row) => ({
     at: row.at.getTime(),
     siteId: row.site_id,
     by: row.by_name,
+    mode: row.mode === 'everyday' || row.mode === 'traffic' ? row.mode : 'unknown',
     metrics: row.metrics,
     detections: row.detections,
     helmet: row.helmet
@@ -312,9 +313,10 @@ async function saveInferences(pool, snaps) {
     const rows = snaps.slice(-400);
     if (rows.length) {
       await client.query(
-        `INSERT INTO inferences (at, site_id, by_name, metrics, detections, helmet)
-         SELECT * FROM unnest($1::timestamptz[], $2::text[], $3::text[], $4::jsonb[], $5::jsonb[], $6::jsonb[])`,
+        `INSERT INTO inferences (at, site_id, by_name, mode, metrics, detections, helmet)
+         SELECT * FROM unnest($1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::jsonb[], $6::jsonb[], $7::jsonb[])`,
         [rows.map((item) => new Date(item.at).toISOString()), rows.map((item) => item.siteId), rows.map((item) => item.by),
+          rows.map((item) => item.mode === 'everyday' || item.mode === 'traffic' ? item.mode : 'unknown'),
           rows.map((item) => item.metrics), rows.map((item) => item.detections), rows.map((item) => item.helmet)]
       );
     }

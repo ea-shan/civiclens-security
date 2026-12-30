@@ -243,7 +243,8 @@ async function sendTelemetry() {
     for (const item of run.view?.detections || []) detections[item.name] = (detections[item.name] || 0) + 1;
     await api(`/sites/${id}/telemetry`, { method: "POST", body: {
       position: phonePosition(), metrics: { ...metrics, fps: run.fps }, detections,
-      helmet: { on: detections["rider with a helmet"] || 0, off: detections["rider without a helmet"] || 0 }
+      helmet: { on: detections["rider with a helmet"] || 0, off: detections["rider without a helmet"] || 0 },
+      mode: run.mode === "everyday" ? "everyday" : "traffic"
     } });
     run.telemetry = true;
     if (beat++ % 2 === 0) {

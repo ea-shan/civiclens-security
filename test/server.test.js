@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { createApp, errorHandler } from '../server/app.js';
+import { createApp, errorHandler, inferenceReport } from '../server/app.js';
 import { hashPassword } from '../server/auth.js';
 import { loadConfig } from '../server/config.js';
 import { createIncidents } from '../server/incidents.js';
@@ -266,3 +266,29 @@ test('turn config is fetched once and reused', async () => {
   assert.deepEqual(second.data.iceServers, first.data.iceServers);
 });
 
+
+test('telemetry records Traffic and Everyday modes on inference snapshots', async () => {
+  const { call, signIn } = await boot();
+  const desk = await signIn('desk');
+  await call('POST', '/api/sites/dhansiri/telemetry', { as: desk, body: { mode: 'traffic', metrics: { risk: 4 }, detections: { person: 1 }, helmet: { on: 0, off: 0 } } });
+  await call('POST', '/api/sites/dhansiri/telemetry', { as: desk, body: { mode: 'everyday', metrics: { risk: 2 }, detections: { person: 2 }, helmet: { on: 0, off: 0 } } });
+  const rows = (await call('GET', '/api/inferences', { as: desk })).data.inferences;
+  assert.deepEqual(rows.slice(-2).map((item) => item.mode), ['traffic', 'everyday']);
+});
+
+test('inference report keeps Traffic and Everyday apart and lists what was seen', () => {
+  const report = inferenceReport([
+    { at: 1, siteId: 'dhansiri', mode: 'traffic', metrics: { risk: 12, density: 40, people: 3, vehicles: 2 }, detections: { car: 2, person: 3 }, helmet: { on: 1, off: 1 } },
+    { at: 2, siteId: 'dhansiri', mode: 'everyday', metrics: { risk: 4, density: 0, people: 1, vehicles: 0 }, detections: { person: 1, 'cell phone': 1 }, helmet: { on: 0, off: 0 } },
+    { at: 3, siteId: 'dhansiri', mode: 'everyday', metrics: { risk: 4, density: 0, people: 1, vehicles: 0 }, detections: { person: 1, chair: 1 }, helmet: { on: 0, off: 0 } }
+  ]);
+  assert.equal(report.traffic.seen.car, 2);
+  assert.equal(report.everyday.seen.person, 1);
+  assert.equal(report.everyday.seen['cell phone'], 1);
+  assert.equal(report.everyday.seen.chair, 1);
+  assert.equal(report.traffic.inferred[0].helmetOff, 1);
+  assert.equal(report.unknown.frames, 0);
+  assert.equal(typeof report.traffic.latest[0].atIst, 'string');
+  assert.ok(report.traffic.latest[0].atIst.length > 8);
+  assert.equal(report.everyday.recent.length, 2);
+});
