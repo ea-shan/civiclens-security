@@ -9,6 +9,7 @@ import { dispatchIncident } from './dispatch.js';
 import { cleanDraft, createAgent } from './agent.js';
 import { createDuplex } from './duplex.js';
 import { createGemini, VOICE_LANGUAGES } from './gemini.js';
+import { cleanFacts } from './narrate.js';
 import { createIncidents } from './incidents.js';
 import { createLimit } from './limits.js';
 import { DEFAULT_SITES, isCoordinate, siteChange } from './sites.js';
@@ -179,6 +180,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     stream: createLimit(12, 10 * 60000, 'Too many camera starts. Try again in a few minutes.'),
     voice: createLimit(30, 60000, 'Voice limit reached. Try again in a minute.'),
     assess: createLimit(6, 60000, 'Scene check limit reached. Try again in a minute.'),
+    narrate: createLimit(6, 60000, 'Scene description limit reached. Try again in a minute.'),
     chat: createLimit(20, 60000, 'Chat limit reached. Try again in a minute.'),
     write: createLimit(240, 60000, 'Too many requests. Slow down for a minute.')
   };
@@ -416,6 +418,35 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     }
     res.json({ incident: incidents.markSnapshot(incident) });
   });
+  app.post('/api/incidents/:id/vehicles', ...operator, json, (req, res) => answer(res, incidents.addVehicle(req.params.id, req.body)));
+  app.post('/api/incidents/:id/vehicles/:vehicle/plate', ...operator, json, (req, res) => answer(res, incidents.checkPlate(req.params.id, req.params.vehicle, req.user.name, req.body?.plate)));
+  const knownVehicle = (req, res, next) => {
+    req.incident = incidents.find(req.params.id);
+    req.vehicle = req.incident?.vehicles?.find((item) => item.id === req.params.vehicle);
+    if (!req.vehicle) return res.status(404).json({ error: 'No such vehicle' });
+    next();
+  };
+  app.put('/api/incidents/:id/vehicles/:vehicle/picture', ...operator, knownVehicle, jpeg, (req, res) => {
+    if (!isJpeg(req.body)) return res.status(400).json({ error: 'Send a JPEG picture' });
+    // The picture a person checked the plate against must stay the one on file.
+    if (req.vehicle.checkedBy) return res.status(409).json({ error: 'The plate was already checked against the saved picture' });
+    try {
+      mkdirSync(snapshotDir, { recursive: true });
+      writeFileSync(snapshotFile(req.vehicle.id), req.body);
+    } catch (error) {
+      console.error('[Store] Cannot save a vehicle picture:', error.message);
+      return res.status(507).json({ error: 'The picture could not be saved' });
+    }
+    res.json({ incident: incidents.markPicture(req.incident, req.vehicle) });
+  });
+  app.get('/api/incidents/:id/vehicles/:vehicle/picture', viewer, knownVehicle, (req, res) => {
+    if (!req.vehicle.hasPicture) return res.status(404).json({ error: 'No picture of this vehicle' });
+    try {
+      res.type('image/jpeg').send(readFileSync(snapshotFile(req.vehicle.id)));
+    } catch {
+      res.status(404).json({ error: 'No picture of this vehicle' });
+    }
+  });
   app.get('/api/incidents/:id/snapshot', viewer, (req, res) => {
     const incident = incidents.find(req.params.id);
     if (!incident?.hasSnapshot) return res.status(404).json({ error: 'No picture for this incident' });
@@ -438,6 +469,21 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       usage.record({ provider: 'gemini', action: 'assess', user: req.user.name, ok: false, detail: error.message });
       console.error('[Gemini] Scene check failed:', error.message);
       res.status(502).json({ error: 'The scene check did not finish. Try again.' });
+    }
+  });
+  app.post('/api/narrate', auth.need('operator'), limits.narrate.guard, express.json({ limit: '1mb' }), async (req, res) => {
+    if (!config.geminiKey) return res.status(503).json({ error: 'GEMINI_API_KEY is not set on the server' });
+    const { lang, picture, facts } = req.body || {};
+    const still = typeof picture === 'string' ? Buffer.from(picture, 'base64') : null;
+    if (!isJpeg(still) || !VOICE_LANGUAGES.has(lang)) return res.status(400).json({ error: 'Need a JPEG picture and lang en, hi, or as' });
+    try {
+      const text = await gemini.narrate(still, cleanFacts(facts), lang);
+      usage.record({ provider: 'gemini', action: 'narrate', user: req.user.name, ok: true });
+      res.json({ text });
+    } catch (error) {
+      usage.record({ provider: 'gemini', action: 'narrate', user: req.user.name, ok: false, detail: error.message });
+      console.error('[Gemini] Scene description failed:', error.message);
+      res.status(502).json({ error: 'The scene could not be described' });
     }
   });
   app.post('/api/voice', auth.need('operator'), limits.voice.guard, json, async (req, res) => {

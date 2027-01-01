@@ -4,14 +4,16 @@ CivicLens by **AgentiQ Technologies** is a live control room for traffic and civ
 
 ## Features
 
-- **Live detection with scores.** RF-DETR and four specialist models find road users, helmets, e-rickshaws, auto rickshaws and triple riding. Each object is tracked, and its class is settled by vote across frames.
+- **Helmetless riders, zoomed in.** Each motorcycle is cut out of the full-size picture, enlarged and checked again for bare heads. Every alert is tied to one tracked motorcycle.
+- **Number plates, checked by people.** Each vehicle is enlarged to find its plate, which is read over several frames. A plate shows as a machine reading only when at least 5 clear frames agree. Otherwise it says unreadable. An operator confirms or corrects it from the enlarged picture.
+- **Live detection with scores.** RF-DETR and five specialist models find road users, helmets, number plates, e-rickshaws, auto rickshaws and triple riding. Each object is tracked, and its class is settled by vote across frames.
 - **Traffic density and risk.** Both run from 0 to 100, and the dashboard shows what makes up the risk score.
 - **Alerts backed by evidence.** An alert needs a steady detection over several frames. It opens an incident with a picture, score and location.
 - **Dispatch.** Operators acknowledge, dispatch, resolve or dismiss. An alert that nobody acknowledges in time escalates. [Nothing is sent to an agency by default](#alerts-and-dispatch).
 - **AI scene check.** On request, Gemini looks at one still for accidents, fire, flooding and similar hazards. An operator decides whether to open an incident.
 - **Map.** Sites, live cameras and open incidents on Google Maps with live traffic, or OpenStreetMap without a key.
 - **Camera wall.** Any signed-in device can put a site live, and every other screen sees it.
-- **Commentary** in English, Hindi and Assamese, by Gemini or the browser's voice.
+- **Announcements** in English, Hindi and Assamese, in the same voice as the chat agent's live conversation. They describe the scene and name only violations confirmed over several frames. Without Gemini, the browser's voice reads a plainer version.
 - **Accounts.** Viewers watch, operators run cameras and incidents, admins also edit sites.
 - **Privacy view.** Blurs people and vehicles in the picture.
 
@@ -20,7 +22,8 @@ CivicLens by **AgentiQ Technologies** is a live control room for traffic and civ
 - Accuracy has not been measured on Golaghat roads. Test each site, then adjust the thresholds in `server/workflow.js` and the rules in `src/scene.js`.
 - The density and risk weights are planning values chosen for CivicLens. They are not an official traffic measure.
 - Speed is not detected. Passengers hidden from the camera are not counted.
-- Plate readings are unverified. Do not use one as proof on its own.
+- A machine plate reading is unverified. Do not use one as proof on its own. Only plates a person has checked are sent with a dispatch, and plates are never spoken or given to the chat agent.
+- Zooming in cannot add detail the camera did not capture. Plates narrower than about 70 pixels are rarely readable, so use 1080p and aim a camera where vehicles slow down.
 - Dhansiri ghat, Mission Road, Dergaon bazaar and Bokakhat chariali have approximate map pins. An admin can set the real spot on the Map page.
 
 ## Quick start
@@ -73,7 +76,7 @@ The browser never receives the camera password. **Settings → Raw inference dat
 | `GOOGLE_MAPS_API_KEY` | none | Google Maps with live traffic |
 | `GOOGLE_MAPS_MAP_ID` | Google's demo ID | Your own map style |
 | `GEMINI_API_KEY` | none | Scene check and Gemini voice |
-| `GEMINI_VISION_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_VOICE` | `gemini-3.8-flash`, `gemini-3.8-flash-tts`, `Kore` | Gemini models and voice |
+| `GEMINI_VISION_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_VOICE` | `gemini-3.8-flash`, `gemini-3.8-flash-tts`, `Fola` | Gemini models and announcement voice. `Fola` is the voice of the chat agent's live conversation |
 | `DATA_DIR` | `./data` | Evidence pictures, and JSON storage when PostgreSQL is not set |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD` | none | PostgreSQL for sites, incidents, sessions, inferences, chat and API usage |
 | `RETENTION_DAYS` | `30` | Closed incidents are deleted after this |
@@ -140,7 +143,8 @@ The browser sends its connection offer to the server. The server builds the Robo
 | `server/sites.js`, `server/agencies.js` | Default sites, agencies and incident types |
 | `src/scene.js` | Scores and alert rules |
 | `src/app.js`, `src/incidents.js`, `src/lib/` | The control room |
-| `src/briefing.js` | Commentary in three languages |
+| `src/briefing.js` | Detection names and wording in three languages |
+| `src/narration.js`, `server/narrate.js` | What the announcements say, and when |
 
 ### Tests
 
@@ -150,8 +154,8 @@ npm test
 
 ## Privacy and security
 
-- Camera video goes to Roboflow. Scene check stills and commentary text go to Google when a Gemini key is set.
-- Evidence pictures show people. They are stored in `DATA_DIR`, need sign-in to view, and are deleted with their incident. The privacy view blurs new pictures, but Roboflow still receives the original video.
+- Camera video goes to Roboflow. Scene check stills and announcement text go to Google when a Gemini key is set. While the voice is on, so does one still each time the scene is described, at most every 20 seconds.
+- Evidence pictures show people and number plates. They are stored in `DATA_DIR`, need sign-in to view, and are deleted with their incident. The privacy view blurs new pictures, but Roboflow still receives the original video.
 - All routes except health and sign-in need an account. Requests are limited per person.
 - Tell the public that cameras are in use, and check your duties under India's data protection law before recording in public.
 
@@ -161,11 +165,12 @@ The built-in workflow uses RF-DETR for general objects (Nano, Small or Medium, s
 
 | Detects | Model | Validation mAP |
 | --- | --- | --- |
-| Helmets and number plates | [Helmet and no-helmet rider detection](https://universe.roboflow.com/gw-khadatkar-and-sv-wasule/helmet-and-no-helmet-rider-detection) | 83.0% |
+| Helmets | [rider-plate-headcls1](https://universe.roboflow.com/helmet2-h7w9x/rider-plate-headcls1) | 94.6% |
+| Number plates | [Indian License Plate Detection](https://universe.roboflow.com/license-plate-detection-khhkb/indian-license-plate-detection-6tmbr) | 96.0% |
 | Three riders on a bike | [Triple riding](https://universe.roboflow.com/suseendrakumars-workspace/triple-riding-model) | 94.9% |
 | E-rickshaws | [E-rickshaw detection](https://universe.roboflow.com/vit-hih6y/e-rickshaw-detection-yfgdc) | 97.5% |
 | Auto rickshaws | [Auto rickshaw](https://universe.roboflow.com/autorickshaw-detection/auto-rickshaw-9fpsm) | 85.1% |
 
-The scores are for the model versions pinned in `server/workflow.js`. They are the authors' own validation scores, not measurements on Golaghat roads. Helmet version 6 is pinned because version 5 returned no boxes on live inference of its own Universe images.
+The scores are for the model versions pinned in `server/workflow.js`. They are the authors' own validation scores, not measurements on Golaghat roads. Plates are read by the FastPlateOCR step in Roboflow Workflows.
 
 CivicLens started from Roboflow's inferencejs WebRTC sample app and uses the [`@roboflow/inference-sdk`](https://www.npmjs.com/package/@roboflow/inference-sdk) package.

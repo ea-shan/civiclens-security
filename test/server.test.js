@@ -143,6 +143,52 @@ test('evidence pictures must be JPEGs and are saved once', async () => {
   assert.deepEqual((await call('GET', `/api/incidents/${incident.id}/snapshot`, { as })).raw, JPEG);
 });
 
+test('a plate stays a machine reading until a person checks it, and only then leaves with a dispatch', async () => {
+  const sent = [];
+  const fetcher = async (url, options) => { sent.push(JSON.parse(options.body)); return { ok: true, status: 200 }; };
+  const { call, signIn } = await boot({ DISPATCH_MODE: 'live', DISPATCH_WEBHOOK_POLICE: 'https://police.example/hook' }, { fetcher });
+  const [as, wall] = [await signIn('desk'), await signIn('wall')];
+  const seen = (key, more = {}) => ({ type: 'no_helmet', siteId: 'circle-office', source: 'ai', confidence: 0.8, vehicle: { key, kind: 'motorcycle', status: 'unclear', frames: 3, ...more } });
+  const first = (await call('POST', '/api/incidents', { as, body: seen('s:7') })).data;
+  const second = (await call('POST', '/api/incidents', { as, body: seen('s:8', { status: 'read', plate: 'AS03B9876', confidence: 0.9 }) })).data;
+  assert.equal(second.merged, true);
+  assert.deepEqual(second.incident.vehicles.map((item) => [item.status, item.plate]), [['unclear', null], ['read', 'AS03B9876']]);
+  const url = `/api/incidents/${first.incident.id}`;
+  const later = (await call('POST', `${url}/vehicles`, { as, body: { key: 's:7', kind: 'motorcycle', status: 'read', plate: 'AS05K1234', frames: 6 } })).data;
+  assert.equal(later.vehicleId, first.vehicleId);
+  assert.equal(later.incident.vehicles.length, 2);
+
+  const picture = `${url}/vehicles/${first.vehicleId}/picture`;
+  assert.equal((await call('PUT', picture, { as, body: Buffer.from('no'), type: 'image/jpeg' })).status, 400);
+  assert.equal((await call('PUT', picture, { as, body: JPEG, type: 'image/jpeg' })).status, 200);
+  assert.deepEqual((await call('GET', picture, { as: wall })).raw, JPEG);
+
+  await call('POST', `${url}/dispatch`, { as, body: { agency: 'police' } });
+  assert.deepEqual(sent[0].incident.vehicles, []);
+  const check = (who, plate) => call('POST', `${url}/vehicles/${first.vehicleId}/plate`, { as: who, body: { plate } });
+  assert.equal((await check(wall, 'AS05K1234')).status, 403);
+  assert.equal((await check(as, '!!')).status, 400);
+  assert.equal((await check(as, 'as 05 k 1235')).data.incident.vehicles[0].plate, 'AS05K1235');
+  // A later machine reading and picture must not replace what the person decided.
+  const again = (await call('POST', `${url}/vehicles`, { as, body: { key: 's:7', kind: 'motorcycle', status: 'read', plate: 'AS05K1234', frames: 9 } })).data.incident.vehicles[0];
+  assert.deepEqual([again.status, again.plate, again.checkedBy], ['checked', 'AS05K1235', 'desk']);
+  assert.equal((await call('PUT', picture, { as, body: JPEG, type: 'image/jpeg' })).status, 409);
+  await call('POST', `${url}/dispatch`, { as, body: { agency: 'police' } });
+  assert.deepEqual(sent[1].incident.vehicles, [{ kind: 'motorcycle', plate: 'AS05K1235', checkedBy: 'desk' }]);
+  assert.equal((await check(as, '')).data.incident.vehicles[0].status, 'unclear');
+});
+
+test('the zoomed-in steps never feed the video, and blurred video is never read for plates', () => {
+  const { steps, outputs } = buildWorkflow({ readPlates: true });
+  const zoomed = new Set(['bikes', 'plated']);
+  for (const step of steps) if ([...zoomed].some((name) => JSON.stringify(step).includes(`$steps.${name}.`))) zoomed.add(step.name);
+  assert.ok(zoomed.has('helmet_joined') && zoomed.has('plate_ocr'));
+  for (const name of ['annotated', 'blurred']) assert.ok(!zoomed.has(outputs.find((item) => item.name === name).selector.split('.')[1]), name);
+  const names = (request) => sessionPlan({ mode: 'traffic', readPlates: true, ...request }).workflow.workflowSpec.outputs.map((item) => item.name);
+  assert.ok(names({}).includes('plates'));
+  assert.ok(!names({ privacy: true }).includes('plates'));
+});
+
 test('a live site shows on other screens, then ends', async () => {
   const { call, signIn } = await boot();
   const [desk, wall] = [await signIn('desk'), await signIn('wall')];
@@ -213,6 +259,19 @@ test('voice and scene check validate input and limit each person separately', as
   for (let i = 0; i < 30; i++) last = await call('POST', '/api/voice', { as: desk, body: { lang: 'en', text: 'hi' } });
   assert.equal(last.status, 429);
   assert.equal((await call('POST', '/api/voice', { as: boss, body: { lang: 'en', text: 'hi' } })).status, 200);
+});
+
+test('scene descriptions need an operator, a picture and a language', async () => {
+  const got = [];
+  const gemini = { narrate: async (_jpeg, facts, lang) => { got.push([facts, lang]); return 'A quiet road.'; } };
+  const { call, signIn } = await boot({ GEMINI_API_KEY: 'k' }, { gemini });
+  const [desk, wall] = [await signIn('desk'), await signIn('wall')];
+  const body = { lang: 'en', picture: JPEG.toString('base64'), facts: { counts: { car: 2 }, density: 12, mode: 'traffic' } };
+  assert.equal((await call('POST', '/api/narrate', { body })).status, 401);
+  assert.equal((await call('POST', '/api/narrate', { as: wall, body })).status, 403);
+  assert.equal((await call('POST', '/api/narrate', { as: desk, body: { ...body, picture: 'bm8=' } })).status, 400);
+  assert.deepEqual((await call('POST', '/api/narrate', { as: desk, body })).data, { text: 'A quiet road.' });
+  assert.deepEqual(got, [[{ counts: { car: 2 }, mode: 'traffic', density: 12 }, 'en']]);
 });
 
 test('repeat AI alerts merge, untouched ones escalate, and old closed ones are deleted', () => {

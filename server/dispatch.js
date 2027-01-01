@@ -32,6 +32,8 @@ export async function dispatchIncident({ incident, agency, by, note, config, fet
       severity: incident.severity,
       confidence: incident.confidence,
       evidence: incident.evidence,
+      // Only plates a person has checked leave CivicLens. A machine reading could name the wrong vehicle.
+      vehicles: (incident.vehicles || []).filter((item) => item.status === 'checked').map(({ kind, plate, checkedBy }) => ({ kind, plate, checkedBy })),
       site: incident.siteName,
       position: incident.position,
       positionSource: incident.positionSource,

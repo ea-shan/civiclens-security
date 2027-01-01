@@ -124,6 +124,10 @@
       <div id="detections" class="detections"></div>
      </section>
     </div>
+    <section class="panel vehicles-panel" aria-labelledby="vehicleTitle">
+     <header><div><h2 id="vehicleTitle">Vehicles and number plates</h2><p id="vehicleNote"></p></div></header>
+     <div id="vehicles" class="vehicles"></div>
+    </section>
     <div class="thirds even">
      <section class="panel" aria-labelledby="trendTitle"><header><div><h2 id="trendTitle">Density and risk</h2><p>Last 15 minutes at this site, 0 to 100</p></div></header><div id="trend" class="chart"></div></section>
      <section class="panel" aria-labelledby="mixTitle"><header><div><h2 id="mixTitle">Vehicles counted</h2><p>Each tracked vehicle once, this session</p></div></header><div id="mix"></div></section>
@@ -173,7 +177,7 @@
       <label>Region<select id="region"><option value="ap">Asia Pacific</option><option value="us">United States</option><option value="eu">Europe</option></select></label>
       <label>Session length<select id="timeout"><option value="3600">60 minutes</option><option value="600">10 minutes</option></select></label>
       <label class="check"><input id="privacy" type="checkbox"> Blur people and vehicles in the picture</label>
-      <label class="check"><input id="plates" type="checkbox"> Read number plates in Traffic mode. Treat each reading as unverified</label>
+      <label class="check"><input id="plates" type="checkbox"> Zoom in and read number plates in Traffic mode. Off while blur is on. Check every reading against its picture</label>
       <label class="check"><input id="custom" type="checkbox"> Use my own Roboflow workflow</label>
       <div id="customFields" class="fields sub" hidden>
        <label>Workspace<input id="cWorkspace" maxlength="100"></label><label>Workflow ID<input id="cWorkflow" maxlength="100"></label>

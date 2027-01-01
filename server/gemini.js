@@ -1,11 +1,14 @@
 import { INCIDENT_TYPES } from './agencies.js';
+import { narratePrompt, sceneOnly } from './narrate.js';
 
 const URL_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const VOICE_STYLE = {
-  en: 'Calm, natural Indian English, speaking at a brisk conversational pace. Subtle, like a colleague in the control room.',
+  en: 'Relaxed and conversational, like a colleague talking across the desk.',
   hi: 'Calm, natural Hindi, speaking at a brisk conversational pace. Do not switch into English.',
   as: 'Speak pure Assamese, অসমীয়া as spoken in Golaghat, at a brisk conversational pace. Never Bengali words and never a Bengali accent. Say মই, not আমি.'
 };
+// Used if Google does not offer the configured voice for speech. One of its standard voices, described as warm.
+export const BACKUP_VOICE = 'Sulafat';
 export const VOICE_LANGUAGES = new Set(Object.keys(VOICE_STYLE));
 
 // Browsers can't play raw PCM, so 16-bit mono PCM gets a WAV header.
@@ -78,6 +81,7 @@ export function createGemini(config, fetcher = fetch) {
   // The free tier is counted per model, so stay on the first model that answers.
   const ttsModels = [...new Set([config.geminiTts, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'])];
   let current = ttsModels[0];
+  let voice = config.geminiVoice;
 
   async function call(model, body) {
     const response = await fetcher(`${URL_BASE}/${model}:generateContent`, {
@@ -102,7 +106,7 @@ export function createGemini(config, fetcher = fetch) {
           content: [{ type: 'text', text: line, annotations: [{ type: 'speech_metadata', style: VOICE_STYLE[lang] }] }]
         }],
         response_format: { type: 'audio' },
-        generation_config: { speech_config: [{ voice: config.geminiVoice }] }
+        generation_config: { speech_config: [{ voice }] }
       }),
       signal: AbortSignal.timeout(30000)
     });
@@ -120,6 +124,23 @@ export function createGemini(config, fetcher = fetch) {
 
   return {
     async speak(line, lang) {
+      const first = voice;
+      try {
+        return await this.speakWithVoice(line, lang);
+      } catch (error) {
+        if (first === BACKUP_VOICE || transient(error) || !/voice|invalid argument|not found|returned 40[04]/i.test(error.message)) throw error;
+        voice = BACKUP_VOICE;
+        try {
+          const audio = await this.speakWithVoice(line, lang);
+          console.warn(`[Gemini] Voice ${first} was refused (${error.message}), speaking with ${BACKUP_VOICE}`);
+          return audio;
+        } catch {
+          voice = first;
+          throw error;
+        }
+      }
+    },
+    async speakWithVoice(line, lang) {
       let lastError;
       for (const model of [current, ...ttsModels.filter((item) => item !== current)]) {
         try {
@@ -132,6 +153,15 @@ export function createGemini(config, fetcher = fetch) {
         }
       }
       throw lastError;
+    },
+    /** A spoken picture of the scene. Violations are never part of it: see narrate.js. */
+    async narrate(jpeg, facts, lang) {
+      const parts = await call(config.geminiVision, {
+        contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: jpeg.toString('base64') } }, { text: narratePrompt(facts, lang) }] }]
+      });
+      const text = sceneOnly(parts.filter((part) => !part.thought).map((part) => part.text || '').join(''));
+      if (!text) throw new Error('Gemini returned no scene description');
+      return text;
     },
     async assess(jpeg) {
       const contents = [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: jpeg.toString('base64') } }, { text: SCENE_PROMPT }] }];

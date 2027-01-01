@@ -1,10 +1,11 @@
+import { parsePlate, showPlate } from "./plates.js";
 import { ago, clock, dateTime, el, icon, percent, toast } from "./lib/dom.js";
 
 export const SEVERITY_ORDER = ["critical", "high", "medium", "low"];
 const cap = (word) => word[0].toUpperCase() + word.slice(1);
 const STATUS_TONE = { new: "blue", acknowledged: "medium", dispatched: "good", resolved: "", dismissed: "" };
 const SEND_STATE = { logged: ["", "Logged, not sent"], delivered: ["good", "Delivered"], failed: ["critical", "Failed"] };
-const ACTION = { opened: "opened this", acknowledged: "acknowledged", dispatched: "dispatched", "dispatch failed": "tried to dispatch", resolved: "resolved", dismissed: "dismissed as a false alarm", note: "added a note", escalated: "escalated this" };
+const ACTION = { opened: "opened this", acknowledged: "acknowledged", dispatched: "dispatched", "dispatch failed": "tried to dispatch", resolved: "resolved", dismissed: "dismissed as a false alarm", note: "added a note", "plate checked": "checked a number plate", escalated: "escalated this" };
 
 export function incidentBadges(item) {
   return [
@@ -72,6 +73,26 @@ export function renderIncident(drawer, item, actions) {
   };
   const agencies = [...state.agencies].sort((a, b) => Number(item.suggested.includes(b.id)) - Number(item.suggested.includes(a.id)));
 
+  const PLATE = { read: ["medium", "Machine read, check before use"], checked: ["good", "Checked"], unclear: ["", "Unreadable"] };
+  const vehicleRow = (vehicle) => {
+    const key = `plate-${vehicle.id}`;
+    const where = parsePlate(vehicle.plate)?.registered;
+    return el("div", { class: "vehicle-case" },
+      vehicle.hasPicture ? el("img", { src: `/api/incidents/${item.id}/vehicles/${vehicle.id}/picture?v=${vehicle.pictureAt || 0}`, alt: `Enlarged ${vehicle.kind} and its number plate` }) : null,
+      el("div", {},
+        el("b", { class: vehicle.plate ? "plate" : "" }, vehicle.plate ? showPlate(vehicle.plate) : "Plate unreadable"),
+        el("div", { class: "row" }, el("span", { class: "badge", data: { tone: PLATE[vehicle.status][0] } }, PLATE[vehicle.status][1])),
+        el("p", { class: "hint" }, [vehicle.kind[0].toUpperCase() + vehicle.kind.slice(1), where ? `registered in ${where}` : null,
+          vehicle.checkedBy ? `checked by ${vehicle.checkedBy}` : vehicle.status === "read" ? `${vehicle.machine.frames} frames agree` : vehicle.machine?.reason?.toLowerCase()].filter(Boolean).join(" · ")),
+        allowed ? el("form", { class: "row", onsubmit: (event) => {
+          event.preventDefault();
+          const plate = draft[key] ?? vehicle.plate ?? "";
+          delete draft[key];
+          act(`vehicles/${vehicle.id}/plate`, { plate }, () => (plate.trim() ? "Number plate saved as checked" : "Saved as unreadable"));
+        } }, el("input", { class: "grow mono", placeholder: "Plate as you read it", "aria-label": "Number plate as you read it", maxlength: "20", value: vehicle.plate || "", autocomplete: "off", spellcheck: "false", data: { keep: key }, oninput: (event) => { draft[key] = event.target.value; } }),
+        el("button", {}, vehicle.checkedBy ? "Update" : "Confirm")) : null));
+  };
+
   const fact = (name, ...value) => [el("dt", {}, name), el("dd", {}, value)];
   const inside = el("div", { class: "drawer-in" },
     el("div", { class: "drawer-head" }, el("div", {}, el("div", { class: "row" }, incidentBadges(item)), el("h2", { id: "drawerTitle" }, item.title), el("p", {}, `${item.ref} · ${item.siteName} · ${ago(item.createdAt)}`)),
@@ -87,6 +108,7 @@ export function renderIncident(drawer, item, actions) {
       item.owner ? fact("Handled by", item.owner) : null,
       fact("Location", el("span", { class: "coords" }, `${item.position.lat.toFixed(6)}, ${item.position.lng.toFixed(6)}`), ` from the ${{ device: `camera device${item.position.accuracyM ? `, within ${item.position.accuracyM} m` : ""}`, site: "site pin", "approximate site": "site's approximate pin" }[item.positionSource]}`),
       fact("Map", el("a", { href: `https://www.google.com/maps/search/?api=1&query=${item.position.lat},${item.position.lng}`, target: "_blank", rel: "noopener" }, "Google Maps"), " · ", el("a", { href: "#map", onclick: (event) => { event.preventDefault(); showOnMap(item); } }, "CivicLens map"))),
+    item.vehicles?.length ? el("section", {}, el("h3", {}, item.vehicles.length > 1 ? `Vehicles (${item.vehicles.length})` : "Vehicle"), item.vehicles.map(vehicleRow)) : null,
     el("section", {}, el("h3", {}, "Dispatch"), agencies.map(agencyRow)),
     el("section", {}, el("h3", {}, "Timeline"),
       el("ol", { class: "timeline" }, [...item.timeline].reverse().map((entry) => el("li", {}, el("time", { datetime: entry.at, title: dateTime(entry.at) }, clock(entry.at, true)), el("span", {}, el("b", {}, entry.by), ` ${ACTION[entry.action] || entry.action}`, entry.note ? el("small", {}, entry.note) : null)))),
@@ -97,7 +119,7 @@ export function renderIncident(drawer, item, actions) {
         draft.remark = "";
         act("notes", { note });
       } }, el("input", { class: "grow", placeholder: "Add a note", "aria-label": "Add a note", maxlength: "400", data: { keep: "remark" }, oninput: (event) => { draft.remark = event.target.value; } }), el("button", {}, "Add note")) : null));
-  for (const input of inside.querySelectorAll("[data-keep]")) input.value = draft[input.dataset.keep];
+  for (const input of inside.querySelectorAll("[data-keep]")) input.value = draft[input.dataset.keep] ?? input.value;
   drawer.replaceChildren(inside);
   drawer.scrollTop = scroll;
   if (focused) {

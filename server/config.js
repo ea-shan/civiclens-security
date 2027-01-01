@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { AGENCIES } from './agencies.js';
+import { DUPLEX_VOICE } from './duplex.js';
 
 const text = (value) => (typeof value === 'string' && value.trim() ? value.trim() : '');
 
@@ -76,7 +77,7 @@ export function loadConfig(env = process.env) {
     roboflowUrl: text(env.ROBOFLOW_SERVER_URL) || undefined,
     roboflowPlan: text(env.ROBOFLOW_PLAN) || 'webrtc-gpu-small',
     geminiKey: text(env.GEMINI_API_KEY),
-    geminiVoice: text(env.GEMINI_VOICE) || 'Kore',
+    geminiVoice: text(env.GEMINI_VOICE) || DUPLEX_VOICE,
     geminiTts: text(env.GEMINI_TTS_MODEL) || 'gemini-3.8-flash-tts',
     geminiVision: text(env.GEMINI_VISION_MODEL) || text(env.GEMINI_TEXT_MODEL) || 'gemini-3.8-flash',
     openrouterKey: text(env.OPENROUTER_API_KEY),
