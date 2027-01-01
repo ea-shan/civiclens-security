@@ -221,7 +221,7 @@ test('starting a camera ignores a workflow sent by the browser and hides upstrea
   roboflow.initializeWebrtcWorker = async () => { throw new Error('failed (401): key topsecret for rtsp://u:p@10.0.0.1/a'); };
   const broken = await start({});
   console.error = error;
-  assert.deepEqual([broken.status, broken.data.error], [502, 'Roboflow rejected the API key']);
+  assert.deepEqual([broken.status, broken.data.error], [502, 'Roboflow rejected the API key (error 401)']);
   assert.ok(!logged.join().includes('topsecret') && !logged.join().includes('u:p@'));
 });
 

@@ -110,7 +110,7 @@ const stitch = (name, predictions) => ({
 
 const output = (name, selector) => ({ type: 'JsonField', name, coordinates_system: 'own', selector });
 
-export function buildWorkflow({ mode = 'traffic', profile = 'balanced', readPlates = false } = {}) {
+export function buildWorkflow({ mode = 'traffic', profile = 'balanced', readPlates = false, zoom = true } = {}) {
   const traffic = mode === 'traffic';
   const { model } = PROFILES[profile] || PROFILES.balanced;
   const steps = [
@@ -149,7 +149,7 @@ export function buildWorkflow({ mode = 'traffic', profile = 'balanced', readPlat
     // Each detector shrinks the frame to about 640 pixels, which loses distant riders and plates. Cutting the vehicle
     // out of the full-size frame first is the zoom. With no vehicle in view these steps give null, so nothing that
     // draws the picture may depend on them: the video would go blank.
-    if (profile !== 'fast') {
+    if (profile !== 'fast' && zoom) {
       const helmet = SPECIALISTS[0];
       steps.push(
         only('bikes', BIKES),
@@ -197,13 +197,13 @@ export function buildWorkflow({ mode = 'traffic', profile = 'balanced', readPlat
   return { version: '1.0', inputs: [{ type: 'InferenceImage', name: 'image' }], steps, outputs };
 }
 
-export function workflowSummary({ mode, profile, readPlates }) {
+export function workflowSummary({ mode, profile, readPlates, zoom = true }) {
   const base = { source: 'predictions', label: mode === 'traffic' ? 'Road users' : 'People and objects', model: (PROFILES[profile] || PROFILES.balanced).model, threshold: BASE_CONFIDENCE };
   if (mode !== 'traffic') return [base, { source: 'text', label: 'Text reader', model: 'ocr' }];
   return [
     base,
     ...SPECIALISTS.map((item) => ({ source: item.output, label: item.label, model: item.model, threshold: item.confidence, map: item.map })),
-    ...(profile === 'fast' ? [] : [{ source: 'helmets_close', label: 'Helmet, zoomed in', model: SPECIALISTS[0].model, threshold: SPECIALISTS[0].confidence, map: SPECIALISTS[0].map }]),
+    ...(profile === 'fast' || !zoom ? [] : [{ source: 'helmets_close', label: 'Helmet, zoomed in', model: SPECIALISTS[0].model, threshold: SPECIALISTS[0].confidence, map: SPECIALISTS[0].map }]),
     ...(readPlates ? [
       { source: 'plate_boxes', label: 'Number plate finder', model: PLATE_MODEL.model, threshold: PLATE_MODEL.confidence, map: PLATE_MODEL.map },
       { source: 'plates', label: 'Plate reader', model: 'fast_plate_ocr (s)' }
@@ -246,7 +246,7 @@ export function sessionPlan(request = {}, gpuPlan = 'webrtc-gpu-small') {
   const profile = PROFILES[request.profile] ? request.profile : 'balanced';
   // A picture that hides people and vehicles should not come with their number plates.
   const readPlates = mode === 'traffic' && request.readPlates === true && request.privacy !== true;
-  const workflowSpec = buildWorkflow({ mode, profile, readPlates });
+  const workflowSpec = buildWorkflow({ mode, profile, readPlates, zoom: request.zoom !== false });
   const images = new Set(['annotated', 'blurred']);
   return {
     workflow: { workflowSpec },
