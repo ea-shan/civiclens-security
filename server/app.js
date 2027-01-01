@@ -9,6 +9,7 @@ import { dispatchIncident } from './dispatch.js';
 import { cleanDraft, createAgent } from './agent.js';
 import { createDuplex } from './duplex.js';
 import { createGemini, VOICE_LANGUAGES } from './gemini.js';
+import { cleanFacts } from './narrate.js';
 import { createIncidents } from './incidents.js';
 import { createLimit } from './limits.js';
 import { DEFAULT_SITES, isCoordinate, siteChange } from './sites.js';
@@ -179,6 +180,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     stream: createLimit(12, 10 * 60000, 'Too many camera starts. Try again in a few minutes.'),
     voice: createLimit(30, 60000, 'Voice limit reached. Try again in a minute.'),
     assess: createLimit(6, 60000, 'Scene check limit reached. Try again in a minute.'),
+    narrate: createLimit(6, 60000, 'Scene description limit reached. Try again in a minute.'),
     chat: createLimit(20, 60000, 'Chat limit reached. Try again in a minute.'),
     write: createLimit(240, 60000, 'Too many requests. Slow down for a minute.')
   };
@@ -438,6 +440,21 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       usage.record({ provider: 'gemini', action: 'assess', user: req.user.name, ok: false, detail: error.message });
       console.error('[Gemini] Scene check failed:', error.message);
       res.status(502).json({ error: 'The scene check did not finish. Try again.' });
+    }
+  });
+  app.post('/api/narrate', auth.need('operator'), limits.narrate.guard, express.json({ limit: '1mb' }), async (req, res) => {
+    if (!config.geminiKey) return res.status(503).json({ error: 'GEMINI_API_KEY is not set on the server' });
+    const { lang, picture, facts } = req.body || {};
+    const still = typeof picture === 'string' ? Buffer.from(picture, 'base64') : null;
+    if (!isJpeg(still) || !VOICE_LANGUAGES.has(lang)) return res.status(400).json({ error: 'Need a JPEG picture and lang en, hi, or as' });
+    try {
+      const text = await gemini.narrate(still, cleanFacts(facts), lang);
+      usage.record({ provider: 'gemini', action: 'narrate', user: req.user.name, ok: true });
+      res.json({ text });
+    } catch (error) {
+      usage.record({ provider: 'gemini', action: 'narrate', user: req.user.name, ok: false, detail: error.message });
+      console.error('[Gemini] Scene description failed:', error.message);
+      res.status(502).json({ error: 'The scene could not be described' });
     }
   });
   app.post('/api/voice', auth.need('operator'), limits.voice.guard, json, async (req, res) => {

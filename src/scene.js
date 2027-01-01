@@ -124,8 +124,17 @@ export class SceneEngine {
     const alerts = this.#alerts({ now, density, people, diagonal });
     const active = [...this.tracks.values()].filter((track) => track.alerted && now - track.last < TRACK_TTL_MS);
     const breakdown = this.#risk(density, people, active);
+    const confirmed = new Map();
+    for (const track of active) {
+      const row = confirmed.get(track.name) || { name: track.name, count: 0, confidence: 1 };
+      confirmed.set(track.name, { ...row, count: row.count + 1, confidence: Math.min(row.confidence, track.sum / track.count) });
+    }
+    // A tracker that swaps IDs leaves two tracks for one rider, so never say more than are in view.
+    for (const row of confirmed.values()) row.count = Math.min(row.count, Math.max(1, watched.filter((item) => item.name === row.name).length));
     return {
       detections,
+      crowded,
+      confirmed: [...confirmed.values()],
       hidden: all.length - detections.length,
       metrics: {
         density,
