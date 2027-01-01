@@ -1,9 +1,10 @@
 import { connectors, webrtc } from "@roboflow/inference-sdk";
+import { serverReply, startWithRetries } from "./retry.js";
 
 /** One camera running through the Roboflow workflow. */
 export class LiveCamera {
-  constructor({ onFrame, onState, onPreview }) {
-    Object.assign(this, { onFrame, onState, onPreview, connection: null, source: null, run: 0 });
+  constructor({ onFrame, onState, onPreview, onLighter }) {
+    Object.assign(this, { onFrame, onState, onPreview, onLighter, connection: null, source: null, run: 0 });
   }
 
   get active() { return Boolean(this.connection); }
@@ -26,7 +27,7 @@ export class LiveCamera {
       }
       await warming;
       this.onState("connecting", "Starting the detection models");
-      const options = {
+      const options = (request) => ({
         connector: connectors.withProxyUrl("/api/init-webrtc", { turnConfigUrl: "/api/turn-config" }),
         // The server builds the workflow. The placeholder only satisfies the SDK's own check.
         wrtcParams: { workspaceName: "civiclens", workflowId: "server-side", workflowsParameters: { civiclens: request } },
@@ -37,10 +38,17 @@ export class LiveCamera {
           }),
           onTrackAdded: (track) => { track.contentHint = "motion"; }
         }
-      };
-      const connection = fixed
-        ? await webrtc.useRtspStream({ ...options, rtspUrl: "rtsp://set-on-server" })
-        : await webrtc.useStream({ ...options, source, options: { disableInputStreamDownscaling: true } });
+      });
+      const connect = (request) => fixed
+        ? webrtc.useRtspStream({ ...options(request), rtspUrl: "rtsp://set-on-server" })
+        : webrtc.useStream({ ...options(request), source, options: { disableInputStreamDownscaling: true } });
+      const connection = await startWithRetries(request, connect, {
+        current: () => run === this.run,
+        onRetry: (next, why) => {
+          this.onState("connecting", next === request ? "Roboflow is slow to start. Trying again" : "Trying again with fewer detection steps");
+          if (next !== request) this.onLighter?.(why);
+        }
+      });
       if (run !== this.run) {
         await connection.cleanup().catch(() => {});
         return null;
@@ -117,8 +125,8 @@ export function explain(error) {
   if (known[error?.name]) return known[error.name];
   if (error?.message === "insecure") return "Browsers only allow the camera on https:// or localhost.";
   const text = String(error?.message || error);
-  const server = text.match(/"error"\s*:\s*"([^"]+)"/)?.[1];
-  if (server) return server;
+  const server = serverReply(error);
+  if (server?.error) return server.error;
   return /timeout|failed/i.test(text) ? "The detection service did not connect. Check the network, then start again." : text;
 }
 

@@ -15,6 +15,7 @@ import { createLimit } from './limits.js';
 import { DEFAULT_SITES, isCoordinate, siteChange } from './sites.js';
 import { cleanSession, createSessions, nearestSample } from './sessions.js';
 import { openDocument } from './store.js';
+import { startFailure } from './streams.js';
 import { saveChat, saveProposal } from './db.js';
 import { createUsage } from './usage.js';
 import { BadRequest, PROFILES, sessionPlan, workflowSummary } from './workflow.js';
@@ -177,7 +178,8 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
 
   const limits = {
     login: createLimit(8, 15 * 60000, 'Too many sign-in attempts. Try again in 15 minutes.'),
-    stream: createLimit(12, 10 * 60000, 'Too many camera starts. Try again in a few minutes.'),
+    // One press of Start can take three tries.
+    stream: createLimit(36, 10 * 60000, 'Too many camera starts. Try again in a few minutes.'),
     voice: createLimit(30, 60000, 'Voice limit reached. Try again in a minute.'),
     assess: createLimit(6, 60000, 'Scene check limit reached. Try again in a minute.'),
     narrate: createLimit(6, 60000, 'Scene description limit reached. Try again in a minute.'),
@@ -278,11 +280,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
       // Upstream errors can carry the key or the camera address. Log them, never return them.
       const safe = String(error?.message || error).replaceAll(config.roboflowKey || '\0', '[key]').replace(/rtsps?:\/\/\S+/gi, '[camera]');
       console.error('[Roboflow] Could not start a stream:', safe);
-      const status = safe.match(/\((\d{3})\)/)?.[1];
-      const reason = status === '401' || status === '403' ? 'Roboflow rejected the API key'
-        : status === '402' || status === '429' ? 'The Roboflow plan or rate limit was reached'
-          : 'Roboflow could not start the stream';
-      res.status(502).json({ error: reason });
+      res.status(502).json(startFailure(error));
     }
   });
 
@@ -293,7 +291,7 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
 
   app.get('/api/workflow', viewer, (req, res) => {
     const mode = req.query.mode === 'everyday' ? 'everyday' : 'traffic';
-    res.json({ models: workflowSummary({ mode, profile: req.query.profile, readPlates: req.query.plates === '1' }) });
+    res.json({ models: workflowSummary({ mode, profile: req.query.profile, readPlates: req.query.plates === '1', zoom: req.query.zoom !== '0' }) });
   });
 
   const knownSite = (req, res, next) => {

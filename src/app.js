@@ -7,7 +7,7 @@ import { loadSessions, newSession, record, saveSession } from "./sessions.js";
 import { api, settings, whenSignedOut } from "./lib/api.js";
 import { classBars, trendChart } from "./lib/charts.js";
 import { $, ago, clock, dateTime, el, icon, percent, setText, toast } from "./lib/dom.js";
-import { closeUp, LiveCamera, listCameras, plateImage, still } from "./lib/live.js";
+import { closeUp, explain, LiveCamera, listCameras, plateImage, still } from "./lib/live.js";
 import { SiteMap } from "./lib/map.js";
 import { Commentator, speakChatLine, stopChatVoice, unlockChatVoice } from "./lib/voice.js";
 import { startDuplex } from "./lib/duplex.js";
@@ -34,7 +34,7 @@ const canOperate = () => state.user?.role !== "viewer";
 // ---- This device's camera run
 const run = {
   site: null, session: null, view: null, errors: [], frames: 0, startedAt: 0, firstFrameAt: 0, fps: 0, rtt: null, dirty: false, picture: null,
-  position: null, trail: [], watch: null, ignored: new Set(), speech: {}, narrator: new Narrator(), lines: [], models: [], payload: null, mode: "traffic", cases: [], readPlates: false, platesFailed: false
+  position: null, trail: [], watch: null, ignored: new Set(), speech: {}, narrator: new Narrator(), lines: [], models: [], payload: null, mode: "traffic", cases: [], readPlates: false, platesFailed: false, light: false
 };
 const history = new Map();
 let engine = new SceneEngine();
@@ -86,6 +86,12 @@ const camera = new LiveCamera({
     $("video").srcObject = stream;
     $("video").play().catch(() => {});
     paintStage();
+  },
+  onLighter(error) {
+    run.light = true;
+    run.readPlates = false;
+    toast(`${explain(error)}. Trying without number plates and the helmet zoom.`, "error");
+    api(`/workflow?mode=${run.mode}&profile=${prefs.profile}&zoom=0`).then((reply) => { if (run.light) run.models = reply.models; }).catch(() => {});
   },
   onState(next, text) {
     $("stage").dataset.state = next;
@@ -240,7 +246,7 @@ async function start() {
   const here = site();
   Object.assign(run, {
     site: here.id, mode: prefs.mode, frames: 0, firstFrameAt: 0, startedAt: Date.now(), fps: 0, rtt: null, view: null, errors: [], payload: null, picture: null,
-    speech: {}, narrator: new Narrator(), lines: [], ignored: new Set(), trail: [], position: null, cases: [], readPlates: request.readPlates && !request.custom, session: newSession(here.name, prefs.lang)
+    speech: {}, narrator: new Narrator(), lines: [], ignored: new Set(), trail: [], position: null, cases: [], light: false, readPlates: request.readPlates && !request.custom, session: newSession(here.name, prefs.lang)
   });
   engine = new SceneEngine({ capacity: here.capacity, crowdLimit: here.crowdLimit, rules: prefs.rules });
   voice.place = here.name;
@@ -252,7 +258,7 @@ async function start() {
   const [picture] = await Promise.all([
     camera.start({ request, camera: { width, height, fps: prefs.fps, deviceId: prefs.source === "fixed" ? "" : prefs.source, facing: prefs.facing } }),
     prefs.custom.on ? (run.models = [{ source: null, label: "Custom workflow", model: prefs.custom.workflowId }])
-      : api(`/workflow?mode=${prefs.mode}&profile=${prefs.profile}&plates=${readsPlates() ? 1 : 0}`).then((reply) => { run.models = reply.models; }).catch(() => {})
+      : api(`/workflow?mode=${prefs.mode}&profile=${prefs.profile}&plates=${readsPlates() ? 1 : 0}`).then((reply) => { if (!run.light) run.models = reply.models; }).catch(() => {})
   ]);
   if (!picture) return;
   run.picture = picture;
@@ -536,7 +542,8 @@ const plateBadge = (status) => el("span", { class: "badge", data: { tone: { read
 function paintVehicles() {
   const local = run.site === prefs.site && run.view;
   const list = local ? run.view.vehicles.filter((item) => item.violations.length || item.status !== "none").slice(0, 12) : [];
-  setText($("vehicleNote"), local && !run.readPlates ? "Plate reading is off: turn it on in Settings, in Traffic mode, with blur off"
+  setText($("vehicleNote"), local && run.light ? "Number plates and the helmet zoom are off for this session: Roboflow would not start with them. Stop and start to try again"
+    : local && !run.readPlates ? "Plate reading is off: turn it on in Settings, in Traffic mode, with blur off"
     : "Vehicles from the last minute, violations first. Check every plate against its picture");
   if (!list.length) return $("vehicles").replaceChildren(el("p", { class: "empty" }, local ? "No violation or number plate seen in the last minute." : "Vehicles appear on the device running the camera."));
   $("vehicles").replaceChildren(...list.map((item) => el("article", { class: "vehicle" },
