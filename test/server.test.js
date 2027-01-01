@@ -261,6 +261,19 @@ test('voice and scene check validate input and limit each person separately', as
   assert.equal((await call('POST', '/api/voice', { as: boss, body: { lang: 'en', text: 'hi' } })).status, 200);
 });
 
+test('scene descriptions need an operator, a picture and a language', async () => {
+  const got = [];
+  const gemini = { narrate: async (_jpeg, facts, lang) => { got.push([facts, lang]); return 'A quiet road.'; } };
+  const { call, signIn } = await boot({ GEMINI_API_KEY: 'k' }, { gemini });
+  const [desk, wall] = [await signIn('desk'), await signIn('wall')];
+  const body = { lang: 'en', picture: JPEG.toString('base64'), facts: { counts: { car: 2 }, density: 12, mode: 'traffic' } };
+  assert.equal((await call('POST', '/api/narrate', { body })).status, 401);
+  assert.equal((await call('POST', '/api/narrate', { as: wall, body })).status, 403);
+  assert.equal((await call('POST', '/api/narrate', { as: desk, body: { ...body, picture: 'bm8=' } })).status, 400);
+  assert.deepEqual((await call('POST', '/api/narrate', { as: desk, body })).data, { text: 'A quiet road.' });
+  assert.deepEqual(got, [[{ counts: { car: 2 }, mode: 'traffic', density: 12 }, 'en']]);
+});
+
 test('repeat AI alerts merge, untouched ones escalate, and old closed ones are deleted', () => {
   let time = Date.parse('2026-12-30T20:00:00Z');
   const incidents = createIncidents(openDocument(folder(), 'incidents', []), { sites: () => DEFAULT_SITES, now: () => time });

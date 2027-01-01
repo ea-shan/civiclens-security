@@ -145,7 +145,9 @@ export class Commentator {
     if (!this.on) return;
     // Old scene lines are stale once a new one arrives. Readings stay in order.
     if (kind === "scene") this.queue = this.queue.filter((item) => item.kind !== "scene");
-    this.queue.push({ text, kind });
+    // A new violation goes ahead of anything that is waiting.
+    if (kind === "alert") this.queue.splice(this.queue.filter((item) => item.kind === "alert").length, 0, { text, kind });
+    else this.queue.push({ text, kind });
     this.#pump();
   }
 

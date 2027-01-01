@@ -139,7 +139,7 @@ function plural(name) {
   return `${name}s`;
 }
 
-function countPhrase(count, name, lang = "en") {
+export function countPhrase(count, name, lang = "en") {
   const words = VOCAB[name] || {};
   if (lang === "hi") return `${count === 1 ? "एक" : count} ${words.hi || name}`;
   if (lang === "as") {
@@ -150,7 +150,7 @@ function countPhrase(count, name, lang = "en") {
   return count === 1 ? `${/^[aeiou]/i.test(one) ? "an" : "a"} ${one}` : `${count} ${many}`;
 }
 
-function joinAnd(items, lang = "en") {
+export function joinAnd(items, lang = "en") {
   if (items.length <= 1) return items[0] || "";
   return `${items.slice(0, -1).join(", ")} ${SAY[lang].and} ${items.at(-1)}`;
 }
@@ -172,6 +172,10 @@ export function overcrowdedTotos(detections) {
       Math.abs(person.x - toto.x) <= toto.width * 0.55 && Math.abs(person.y - toto.y) <= toto.height * 0.55);
     return inside.length > TOTO_LIMIT;
   });
+}
+
+export function spokenKind(name) {
+  return VOCAB[name]?.alert ? "alert" : VOCAB[name]?.quiet ? "quiet" : "thing";
 }
 
 function groupOf(name) {

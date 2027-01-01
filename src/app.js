@@ -1,5 +1,6 @@
 import "./styles.css";
 import { canonicalName, describeInference, GROUPS, inferencePayload, nextLines } from "./briefing.js";
+import { Narrator, sceneFacts, sceneLine, violationLine } from "./narration.js";
 import { DEFAULT_RULES, readText, RISK_WORD, riskLevel, RULES, SceneEngine } from "./scene.js";
 import { showPlate, parsePlate } from "./plates.js";
 import { loadSessions, newSession, record, saveSession } from "./sessions.js";
@@ -33,7 +34,7 @@ const canOperate = () => state.user?.role !== "viewer";
 // ---- This device's camera run
 const run = {
   site: null, session: null, view: null, errors: [], frames: 0, startedAt: 0, firstFrameAt: 0, fps: 0, rtt: null, dirty: false, picture: null,
-  position: null, trail: [], watch: null, ignored: new Set(), speech: {}, lines: [], models: [], payload: null, mode: "traffic", lastReport: 0, cases: [], readPlates: false, platesFailed: false
+  position: null, trail: [], watch: null, ignored: new Set(), speech: {}, narrator: new Narrator(), lines: [], models: [], payload: null, mode: "traffic", cases: [], readPlates: false, platesFailed: false
 };
 const history = new Map();
 let engine = new SceneEngine();
@@ -118,23 +119,52 @@ function readFrame(payload) {
     { found: view.detections.map(({ name, vehicleId, ...rest }) => ({ class: name, ...rest })), text: readText(payload) },
     site(run.site).name, { lang: prefs.lang, mode: run.mode === "traffic" ? "traffic" : "normal" }
   );
-  const plan = nextLines(run.speech, brief);
+  const { facts, alerts, beat } = run.narrator.next(view, { lang: prefs.lang, mode: run.mode === "traffic" ? "traffic" : "everyday", rules: prefs.rules });
+  for (const text of alerts) announce(text, "alert", brief);
+  if (beat) describeScene(facts, brief);
+  // Text held up to the camera is still read out. The scene itself is the narrator's.
+  const plan = nextLines(run.speech, { ...brief, scene: "" });
   run.speech = plan.memory;
-  // A busy road changes every frame. One scene line per 4 seconds is enough to read or hear.
-  for (const line of plan.lines) {
-    if (line.kind === "scene") {
-      if (Date.now() - run.lastReport < 4000) {
-        run.speech.scene = "";
-        continue;
+  for (const line of plan.lines) announce(line.text, line.kind, brief);
+}
+
+function announce(text, kind, brief) {
+  run.lines.unshift({ text, kind, at: Date.now() });
+  run.lines.length = Math.min(run.lines.length, 30);
+  keep("transcript", { kind, line: text, alerts: brief.alerts, seen: brief.facts });
+  // The chat agent has the same voice. Two of them at once would be noise, and its microphone would hear this one.
+  if (!chatTalk) voice.say(text, kind);
+}
+
+/** Gemini describes the picture when it can. The confirmed violations always come from the detectors. */
+async function describeScene(facts, brief) {
+  const { narrator, session } = run;
+  const lang = prefs.lang;
+  let scene = "";
+  if (voice.gemini && voice.on && !chatTalk) {
+    try {
+      const picture = await stillBase64(640, 0.7);
+      if (picture) {
+        const reply = await Promise.race([
+          api("/narrate", { method: "POST", body: { lang, picture, facts } }),
+          new Promise((_, reject) => { setTimeout(() => reject(new Error("slow")), 10000); })
+        ]);
+        scene = reply.text;
       }
-      if (run.lines[0]?.text === line.text) continue;
-      run.lastReport = Date.now();
-    }
-    run.lines.unshift({ ...line, at: Date.now() });
-    run.lines.length = Math.min(run.lines.length, 30);
-    keep("transcript", { kind: line.kind, line: line.text, alerts: brief.alerts, seen: brief.facts });
-    voice.say(line.text, line.kind);
+    } catch { /* the detectors' own line is used instead */ }
   }
+  // The camera or the language may have changed while Gemini was looking.
+  if (run.session !== session || run.narrator !== narrator || !run.view) return;
+  const now = narrator.unsaid(sceneFacts(run.view, { mode: facts.mode, rules: prefs.rules }));
+  announce([scene || sceneLine(now, lang), violationLine(now, lang)].filter(Boolean).join(" "), "scene", brief);
+}
+
+async function stillBase64(width, quality, most = Infinity) {
+  const blob = await still($("video"), width, quality);
+  if (!blob || blob.size > most) return "";
+  let binary = "";
+  for (const byte of new Uint8Array(await blob.arrayBuffer())) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
 
 function keep(list, entry) {
@@ -210,7 +240,7 @@ async function start() {
   const here = site();
   Object.assign(run, {
     site: here.id, mode: prefs.mode, frames: 0, firstFrameAt: 0, startedAt: Date.now(), fps: 0, rtt: null, view: null, errors: [], payload: null, picture: null,
-    speech: {}, lines: [], ignored: new Set(), trail: [], position: null, lastReport: 0, cases: [], readPlates: request.readPlates && !request.custom, session: newSession(here.name, prefs.lang)
+    speech: {}, narrator: new Narrator(), lines: [], ignored: new Set(), trail: [], position: null, cases: [], readPlates: request.readPlates && !request.custom, session: newSession(here.name, prefs.lang)
   });
   engine = new SceneEngine({ capacity: here.capacity, crowdLimit: here.crowdLimit, rules: prefs.rules });
   voice.place = here.name;
@@ -1195,6 +1225,7 @@ $("langSelect").addEventListener("change", (event) => {
   voice.lang = prefs.lang;
   voice.describe();
   run.speech = {};
+  run.narrator = new Narrator();
 });
 window.addEventListener("hashchange", () => { if (!$("shell").hidden) route(); });
 window.addEventListener("pagehide", () => { camera.stop(false); });
@@ -1305,6 +1336,7 @@ async function onDuplexEvent(event) {
   }
 }
 async function startTalk() {
+  voice.stop();
   stopHear();
   stopChatVoice();
   try {
@@ -1314,12 +1346,7 @@ async function startTalk() {
       siteId: prefs.site,
       getFrame: async () => {
         if (!camera.active) return "";
-        const blob = await still($("video"), 640, 0.7);
-        if (!blob || blob.size > 48000) return "";
-        const bytes = new Uint8Array(await blob.arrayBuffer());
-        let binary = "";
-        for (const b of bytes) binary += String.fromCharCode(b);
-        return btoa(binary);
+        return stillBase64(640, 0.7, 48000);
       }
     });
     $("chatMic").setAttribute("aria-pressed", "true");

@@ -1,6 +1,8 @@
 import { SYSTEM, TOOLS } from './agent.js';
 
 export const DUPLEX_MODEL = 'gemini-live-duplex-1';
+// The announcements use this voice too, so the control room sounds like one person.
+export const DUPLEX_VOICE = 'Fola';
 
 export function liveTools(tools = TOOLS) {
   return tools.map((item) => ({
@@ -34,7 +36,7 @@ export function createDuplex(config, fetcher = fetch) {
         tools: liveTools(),
         generation_config: {
           thinking_level: 'low',
-          speech_config: [{ voice: 'Fola', language: 'en-US' }]
+          speech_config: [{ voice: DUPLEX_VOICE, language: 'en-US' }]
         }
       };
       if (seed) {
