@@ -75,6 +75,35 @@ function memoryDoc(initial, persist) {
   };
 }
 
+/**
+ * Writes only what this process changed. Another copy of CivicLens, such as a preview deployment or the old version
+ * during a deploy, can share the database, so a record this process has never seen is not one to delete.
+ */
+export function changesOnly(loaded, write, key = (item) => item.id) {
+  const shot = (items) => new Map(items.map((item) => [key(item), JSON.stringify(item)]));
+  let known = shot(loaded);
+  return async (items) => {
+    const next = shot(items);
+    const changed = items.filter((item) => known.get(key(item)) !== next.get(key(item)));
+    const removed = [...known.keys()].filter((id) => !next.has(id));
+    if (!changed.length && !removed.length) return;
+    await write(changed, removed, (id) => !known.has(id));
+    // Only after the write worked, so a failed save is tried again in full.
+    known = next;
+  };
+}
+
+/** The same for a log that only grows: adds the new rows and leaves the others. */
+function newOnly(loaded, write) {
+  const known = new WeakSet(loaded);
+  return async (rows) => {
+    const added = rows.filter((row) => !known.has(row));
+    if (!added.length) return;
+    await write(added);
+    for (const row of added) known.add(row);
+  };
+}
+
 function readJson(dir, name, fallback) {
   try {
     return JSON.parse(readFileSync(path.join(dir, `${name}.json`), 'utf8'));
@@ -153,15 +182,24 @@ async function loadIncidents(pool) {
   }));
 }
 
-// ponytail: rewrite incident rows on each save. Fine under a few thousand incidents; switch to per-row upserts if this grows.
-async function saveIncidents(pool, incidents) {
+/** Two copies can hand out the same reference on the same day. The one saved second takes the next free number. */
+async function freeRef(client, item) {
+  const taken = await client.query('SELECT 1 FROM incidents WHERE ref = $1 AND id <> $2', [item.ref, item.id]);
+  if (!taken.rowCount) return;
+  const day = item.ref.slice(0, -4);
+  const { rows } = await client.query('SELECT max(right(ref, 4)::int) AS last FROM incidents WHERE left(ref, -4) = $1', [day]);
+  item.ref = `${day}${String(rows[0].last + 1).padStart(4, '0')}`;
+}
+
+async function saveIncidents(pool, incidents, removed = [], isNew = () => true) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const ids = incidents.map((item) => item.id);
-    if (ids.length) await client.query('DELETE FROM incidents WHERE NOT (id = ANY($1::uuid[]))', [ids]);
-    else await client.query('DELETE FROM incidents');
+    // One copy saves at a time, so a reference cannot be taken between the check and the insert.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('civiclens.incidents'))");
+    if (removed.length) await client.query('DELETE FROM incidents WHERE id = ANY($1::uuid[])', [removed]);
     for (const item of incidents) {
+      if (isNew(item.id)) await freeRef(client, item);
       await client.query(
         `INSERT INTO incidents (id, ref, type, title, severity, site_id, site_name, lat, lng, accuracy_m, position_source, source,
            confidence, evidence, suggested, status, escalated, sightings, has_snapshot, owner, created_at, last_seen_at, updated_at)
@@ -239,13 +277,11 @@ async function loadSessions(pool) {
   }));
 }
 
-async function saveSessions(pool, sessions) {
+async function saveSessions(pool, sessions, removed = []) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const ids = sessions.map((item) => item.id);
-    if (ids.length) await client.query('DELETE FROM sessions WHERE NOT (id = ANY($1::text[]))', [ids]);
-    else await client.query('DELETE FROM sessions');
+    if (removed.length) await client.query('DELETE FROM sessions WHERE id = ANY($1::text[])', [removed]);
     for (const item of sessions) {
       await client.query(
         `INSERT INTO sessions (id, user_name, place, district, started_at, ended_at, lang, lat, lng)
@@ -309,7 +345,6 @@ async function saveInferences(pool, snaps) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('DELETE FROM inferences');
     const rows = snaps.slice(-400);
     if (rows.length) {
       await client.query(
@@ -320,6 +355,7 @@ async function saveInferences(pool, snaps) {
           rows.map((item) => item.metrics), rows.map((item) => item.detections), rows.map((item) => item.helmet)]
       );
     }
+    await client.query('DELETE FROM inferences WHERE id IN (SELECT id FROM inferences ORDER BY at DESC, id DESC OFFSET 400)');
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -340,7 +376,6 @@ async function saveUsage(pool, rows) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('DELETE FROM api_usage');
     const keep = rows.slice(-5000);
     if (keep.length) {
       await client.query(
@@ -350,6 +385,7 @@ async function saveUsage(pool, rows) {
           keep.map((row) => row.ok), keep.map((row) => row.units), keep.map((row) => row.detail || null)]
       );
     }
+    await client.query('DELETE FROM api_usage WHERE id IN (SELECT id FROM api_usage ORDER BY at DESC, id DESC OFFSET 5000)');
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -385,14 +421,15 @@ async function loadCameras(pool) {
   return Object.fromEntries(rows.map((row) => [row.site_id, row.rtsp_url]));
 }
 
-async function saveCameras(pool, cameras) {
+async function saveCameras(pool, cameras, removed = []) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('DELETE FROM site_cameras');
+    if (removed.length) await client.query('DELETE FROM site_cameras WHERE site_id = ANY($1::text[])', [removed]);
     for (const [siteId, url] of Object.entries(cameras || {})) {
       await client.query(
-        'INSERT INTO site_cameras (site_id, rtsp_url, updated_at) VALUES ($1, $2, now())',
+        `INSERT INTO site_cameras (site_id, rtsp_url, updated_at) VALUES ($1, $2, now())
+         ON CONFLICT (site_id) DO UPDATE SET rtsp_url = EXCLUDED.rtsp_url, updated_at = now()`,
         [siteId, url]
       );
     }
@@ -452,14 +489,24 @@ export async function openPostgres(config) {
   await pool.query('SELECT 1');
   await migrate(pool);
   await seedIfEmpty(pool, config.dataDir, config.users);
-  const sites = memoryDoc(await loadSites(pool), (value) => saveSites(pool, value));
-  const incidents = memoryDoc(await loadIncidents(pool), (value) => saveIncidents(pool, value));
-  const sessions = memoryDoc(await loadSessions(pool), (value) => saveSessions(pool, value));
-  const inferences = memoryDoc(await loadInferences(pool), (value) => saveInferences(pool, value));
-  const usage = memoryDoc(await loadUsage(pool), (value) => saveUsage(pool, value));
+  const saved = async (load, write) => {
+    const loaded = await load(pool);
+    return memoryDoc(loaded, changesOnly(loaded, (changed, removed, isNew) => write(pool, changed, removed, isNew)));
+  };
+  const log = async (load, write) => {
+    const loaded = await load(pool);
+    return memoryDoc(loaded, newOnly(loaded, (added) => write(pool, added)));
+  };
+  const sites = await saved(loadSites, saveSites);
+  const incidents = await saved(loadIncidents, saveIncidents);
+  const sessions = await saved(loadSessions, saveSessions);
+  const inferences = await log(loadInferences, saveInferences);
+  const usage = await log(loadUsage, saveUsage);
   const proposals = await loadProposals(pool);
   const users = await loadUsers(pool);
-  const cameras = memoryDoc(await loadCameras(pool), (value) => saveCameras(pool, value));
+  const loadedCameras = await loadCameras(pool);
+  const writeCameras = changesOnly(Object.entries(loadedCameras), (changed, removed) => saveCameras(pool, Object.fromEntries(changed), removed), ([siteId]) => siteId);
+  const cameras = memoryDoc(loadedCameras, (value) => writeCameras(Object.entries(value || {})));
   return {
     pool,
     sites,
