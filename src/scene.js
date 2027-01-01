@@ -3,6 +3,7 @@
  * live scores, and alerts that are backed by several frames instead of a single lucky one.
  */
 import { canonicalName, overcrowdedTotos } from "./briefing.js";
+import { plateRows, VehicleLog } from "./plates.js";
 
 // Road space each vehicle takes, in cars. CivicLens's own planning weights, not a survey.
 export const CAR_UNITS = {
@@ -23,6 +24,14 @@ export const RULES = {
 };
 export const DEFAULT_RULES = Object.fromEntries(Object.keys(RULES).map((id) => [id, id !== "stopped_vehicle"]));
 
+const WITH = "rider with a helmet";
+const WITHOUT = "rider without a helmet";
+const HEADS = new Set(["helmets", "helmets_close"]);
+const LINKED = new Set(["motorcycle", "car", "bus", "truck"]);
+// A bare head smaller than this is a guess: a helmet 10 pixels wide was called bare in testing.
+const SMALL_HEAD = 16;
+// The share of a bike's frames that must show a bare head before its rider is reported.
+const BARE_SHARE = 0.6;
 const TRACK_TTL_MS = 5000;
 const REPEAT_MS = 5 * 60000;
 
@@ -43,9 +52,42 @@ export function overlap(a, b) {
   return shared / (a.width * a.height + b.width * b.height - shared);
 }
 
+const center = (item, box) => Math.abs(item.x - box.x) <= box.width / 2 && Math.abs(item.y - box.y) <= box.height / 2;
+
+/** The full picture and the zoomed-in pass both look for heads. Keeps one box for each head. */
+function mergeHeads(found) {
+  const heads = found.filter((item) => HEADS.has(item.source) && !(item.name === WITHOUT && Math.min(item.width, item.height) < SMALL_HEAD));
+  // When the two passes disagree about one head, the helmet wins: nobody is accused on a split decision.
+  heads.sort((a, b) => Number(b.name === WITH) - Number(a.name === WITH) || (b.confidence ?? 0) - (a.confidence ?? 0));
+  const kept = [];
+  for (const head of heads) if (!kept.some((other) => overlap(head, other) > 0.3)) kept.push(head);
+  return [...found.filter((item) => !HEADS.has(item.source)), ...kept];
+}
+
+/** Ties heads, riders and plates to the tracked vehicle they belong to. */
+function linkVehicles(found) {
+  const vehicles = found.filter((item) => item.source === "predictions" && LINKED.has(item.name) && item.trackId > -1 && item.trackId !== null);
+  for (const vehicle of vehicles) vehicle.vehicleId = vehicle.trackId;
+  const bikes = vehicles.filter((item) => item.name === "motorcycle");
+  for (const head of found) {
+    if (!HEADS.has(head.source)) continue;
+    const reach = (bike) => Math.hypot((head.x - bike.x) / bike.width, (head.y - (bike.y - bike.height * 0.6)) / bike.height);
+    const [bike] = bikes.filter((item) => Math.abs(head.x - item.x) <= item.width * 0.8 && head.y < item.y && head.y > item.y - item.height * 1.6)
+      .sort((a, b) => reach(a) - reach(b));
+    // The detector for heads has no tracker of its own, so a head takes its motorcycle's track.
+    if (bike) Object.assign(head, { vehicleId: bike.trackId, trackId: bike.trackId });
+  }
+  for (const group of found) {
+    if (group.source !== "riders") continue;
+    const [bike] = bikes.filter((item) => center(item, group)).sort((a, b) => overlap(group, b) - overlap(group, a));
+    if (bike) group.vehicleId = bike.trackId;
+  }
+}
+
 export function readDetections(payload) {
-  const found = [];
+  let found = [];
   for (const [source, value] of Object.entries(payload || {})) {
+    if (source === "plate_pictures") continue;
     for (const item of boxes(value)) {
       let name = canonicalName(item.class ?? item.class_name);
       // These models know one kind of vehicle, whatever their author called it.
@@ -58,6 +100,8 @@ export function readDetections(payload) {
       });
     }
   }
+  found = mergeHeads(found);
+  linkVehicles(found);
   // The general model calls a rickshaw a car or truck. The specialist wins, so it is counted once.
   const drop = new Set();
   const special = found.filter((item) => SPECIALIST_CLASS[item.source]);
@@ -68,13 +112,15 @@ export function readDetections(payload) {
       if (rival && (other.confidence ?? 0) > (item.confidence ?? 0)) continue;
       if (other.source === item.source || overlap(item, other) < 0.5) continue;
       drop.add(other);
+      item.vehicleId ??= other.vehicleId;
     }
   }
   return found.filter((item) => !drop.has(item));
 }
 
 export function readText(payload) {
-  const chunks = [payload?.text, payload?.plates].flat(3).filter((item) => typeof item === "string" && item.trim());
+  // Plates are left out on purpose. A raw reading is unverified, and this text is spoken and saved.
+  const chunks = [payload?.text].flat(3).filter((item) => typeof item === "string" && item.trim());
   return chunks;
 }
 
@@ -93,6 +139,8 @@ export class SceneEngine {
     this.since = new Map();
     this.repeats = new Map();
     this.loose = new Map();
+    this.heads = new Map();
+    this.log = new VehicleLog();
     this.smooth = null;
     this.lastAt = null;
   }
@@ -107,6 +155,7 @@ export class SceneEngine {
     const crowded = overcrowdedTotos(detections).map((toto) => ({ ...toto, name: "overcrowded e-rickshaw", source: "derived" }));
     const watched = [...detections, ...crowded];
     for (const item of watched) this.#follow(item, now);
+    this.#inspect(payload, watched, now);
     for (const [key, track] of this.tracks) if (now - track.last > TRACK_TTL_MS) this.tracks.delete(key);
 
     const vehicles = detections.filter((item) => item.name in CAR_UNITS);
@@ -139,17 +188,41 @@ export class SceneEngine {
       },
       totals: [...this.totals].sort((a, b) => b[1] - a[1]),
       breakdown,
-      alerts
+      alerts,
+      vehicles: this.log.list()
     };
+  }
+
+  /** Adds this frame to what is known about each vehicle: helmets on or off, and its number plate. */
+  #inspect(payload, watched, now) {
+    const vehicles = watched.filter((item) => item.vehicleId !== undefined && item.name in CAR_UNITS);
+    for (const item of vehicles) this.log.see(item, now);
+    const bikes = new Map();
+    for (const item of watched) {
+      if (!HEADS.has(item.source) || item.vehicleId === undefined) continue;
+      bikes.set(item.vehicleId, bikes.get(item.vehicleId) || item.name === WITHOUT);
+    }
+    for (const [id, bare] of bikes) {
+      const entry = this.heads.get(id) || { seen: 0, bare: 0 };
+      this.heads.set(id, { seen: entry.seen + 1, bare: entry.bare + Number(bare), last: now });
+    }
+    for (const [id, entry] of this.heads) if (now - entry.last > TRACK_TTL_MS) this.heads.delete(id);
+    for (const row of plateRows(payload)) {
+      const around = watched.filter((item) => item.name in CAR_UNITS && center(row, item));
+      // A bike in front of a car shares its plate's spot in the picture. That frame cannot say whose plate it is.
+      if (around.length === 1 && around[0].vehicleId !== undefined) this.log.plate(around[0].vehicleId, row, now);
+    }
+    this.log.forget(now);
   }
 
   #follow(item, now) {
     // -1 means the tracker has not confirmed this object yet.
     if (item.trackId === -1) return;
-    const key = `${item.source}:${item.name}:${item.trackId ?? "any"}`;
+    const key = `${HEADS.has(item.source) ? "head" : item.source}:${item.name}:${item.trackId ?? "any"}`;
     const track = this.tracks.get(key) || { key, name: item.name, id: item.trackId, first: now, count: 0, sum: 0, x: item.x, y: item.y, counted: false, alerted: false };
     if (track.last !== now) track.count += 1, track.sum += item.confidence ?? 0.5;
     track.last = now;
+    if (item.vehicleId !== undefined) track.vehicleId = item.vehicleId;
     Object.assign(track, { nowX: item.x, nowY: item.y });
     if (!track.counted && item.trackId !== null && item.name in CAR_UNITS && track.count >= 5) {
       track.counted = true;
@@ -178,16 +251,20 @@ export class SceneEngine {
         if (track.alerted || track.last !== now || !rule.names.includes(track.name)) continue;
         const mean = track.sum / track.count;
         if (track.count < rule.frames || now - track.first < rule.ms || mean < rule.confidence) continue;
+        const heads = type === "no_helmet" && track.vehicleId !== undefined ? this.heads.get(track.vehicleId) : null;
+        if (heads && heads.bare / heads.seen < BARE_SHARE) continue;
         track.alerted = true;
         // Without a tracker every sighting shares one key, so hold repeats back by time instead.
         if (track.id === null) {
           if (now - (this.loose.get(type) ?? -Infinity) < REPEAT_MS) continue;
           this.loose.set(type, now);
         }
+        if (track.vehicleId !== undefined) this.log.violation(track.vehicleId, type);
         const seconds = ((now - track.first) / 1000).toFixed(1);
         alerts.push({
           type, confidence: mean,
-          evidence: `${track.name}${track.id === null ? "" : `, track ${track.id}`}: ${track.count} frames over ${seconds} s, mean confidence ${Math.round(mean * 100)}%`
+          evidence: `${track.name}${track.id === null ? "" : `, track ${track.id}`}: ${track.count} frames over ${seconds} s, mean confidence ${Math.round(mean * 100)}%`,
+          ...(track.vehicleId === undefined ? {} : { vehicle: this.log.describe(track.vehicleId) })
         });
       }
     }

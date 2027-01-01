@@ -144,6 +144,7 @@ async function loadIncidents(pool) {
     escalated: row.escalated,
     sightings: row.sightings,
     dispatches: sent.get(row.id) || [],
+    vehicles: row.vehicles || [],
     timeline: notes.get(row.id) || [],
     hasSnapshot: row.has_snapshot,
     createdAt: row.created_at.toISOString(),
@@ -164,16 +165,17 @@ async function saveIncidents(pool, incidents) {
     for (const item of incidents) {
       await client.query(
         `INSERT INTO incidents (id, ref, type, title, severity, site_id, site_name, lat, lng, accuracy_m, position_source, source,
-           confidence, evidence, suggested, status, escalated, sightings, has_snapshot, owner, created_at, last_seen_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+           confidence, evidence, suggested, status, escalated, sightings, has_snapshot, owner, created_at, last_seen_at, updated_at, vehicles)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
          ON CONFLICT (id) DO UPDATE SET ref = EXCLUDED.ref, type = EXCLUDED.type, title = EXCLUDED.title, severity = EXCLUDED.severity,
            site_id = EXCLUDED.site_id, site_name = EXCLUDED.site_name, lat = EXCLUDED.lat, lng = EXCLUDED.lng, accuracy_m = EXCLUDED.accuracy_m,
            position_source = EXCLUDED.position_source, source = EXCLUDED.source, confidence = EXCLUDED.confidence, evidence = EXCLUDED.evidence,
            suggested = EXCLUDED.suggested, status = EXCLUDED.status, escalated = EXCLUDED.escalated, sightings = EXCLUDED.sightings,
-           has_snapshot = EXCLUDED.has_snapshot, owner = EXCLUDED.owner, last_seen_at = EXCLUDED.last_seen_at, updated_at = EXCLUDED.updated_at`,
+           has_snapshot = EXCLUDED.has_snapshot, owner = EXCLUDED.owner, last_seen_at = EXCLUDED.last_seen_at, updated_at = EXCLUDED.updated_at, vehicles = EXCLUDED.vehicles`,
         [item.id, item.ref, item.type, item.title, item.severity, item.siteId, item.siteName, item.position.lat, item.position.lng,
           item.position.accuracyM, item.positionSource, item.source, item.confidence, item.evidence || '', item.suggested || [],
-          item.status, item.escalated, item.sightings, item.hasSnapshot, item.owner || null, item.createdAt, item.lastSeenAt, item.updatedAt]
+          item.status, item.escalated, item.sightings, item.hasSnapshot, item.owner || null, item.createdAt, item.lastSeenAt, item.updatedAt,
+          JSON.stringify(item.vehicles || [])]
       );
       await client.query('DELETE FROM incident_timeline WHERE incident_id = $1', [item.id]);
       await client.query('DELETE FROM incident_dispatches WHERE incident_id = $1', [item.id]);

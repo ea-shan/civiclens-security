@@ -1,18 +1,19 @@
 import "./styles.css";
 import { canonicalName, describeInference, GROUPS, inferencePayload, nextLines } from "./briefing.js";
 import { DEFAULT_RULES, readText, RISK_WORD, riskLevel, RULES, SceneEngine } from "./scene.js";
+import { showPlate, parsePlate } from "./plates.js";
 import { loadSessions, newSession, record, saveSession } from "./sessions.js";
 import { api, settings, whenSignedOut } from "./lib/api.js";
 import { classBars, trendChart } from "./lib/charts.js";
 import { $, ago, clock, dateTime, el, icon, percent, setText, toast } from "./lib/dom.js";
-import { LiveCamera, listCameras, still } from "./lib/live.js";
+import { closeUp, LiveCamera, listCameras, plateImage, still } from "./lib/live.js";
 import { SiteMap } from "./lib/map.js";
 import { Commentator, speakChatLine, stopChatVoice, unlockChatVoice } from "./lib/voice.js";
 import { startDuplex } from "./lib/duplex.js";
 import { closeIncident, incidentBadges, renderIncident, SEVERITY_ORDER } from "./incidents.js";
 
 const DEFAULTS = {
-  site: "dhansiri", mode: "traffic", profile: "balanced", region: "ap", timeout: 3600, privacy: false, plates: false,
+  site: "dhansiri", mode: "traffic", profile: "balanced", region: "ap", timeout: 3600, privacy: false, plates: true, platesRev: 1,
   resolution: "1280x720", fps: 24, source: "", facing: "", shareLocation: true, sound: true, voice: true, lang: "en", turn: 0, voiceRev: 2,
   rules: DEFAULT_RULES,
   custom: { on: false, workspaceName: "", workflowId: "", imageInputName: "image", streamOutputNames: "output_image", dataOutputNames: "predictions" }
@@ -20,6 +21,8 @@ const DEFAULTS = {
 const saved = settings.read("prefs", {});
 const prefs = { ...DEFAULTS, ...saved, rules: { ...DEFAULT_RULES, ...saved.rules }, custom: { ...DEFAULTS.custom, ...saved.custom } };
 if (saved.voiceRev !== 2) { prefs.voice = true; prefs.voiceRev = 2; }
+// Plate reading used to be off by default and read the whole frame. Turn it on once; a later choice to turn it off is kept.
+if (saved.platesRev !== 1) { prefs.plates = true; prefs.platesRev = 1; }
 const savePrefs = () => settings.write("prefs", prefs);
 
 const state = { user: null, sites: [], incidents: [], nodes: new Map(), agencies: [], incidentTypes: {}, capabilities: {}, rtspSites: [], maps: {} };
@@ -30,7 +33,7 @@ const canOperate = () => state.user?.role !== "viewer";
 // ---- This device's camera run
 const run = {
   site: null, session: null, view: null, errors: [], frames: 0, startedAt: 0, firstFrameAt: 0, fps: 0, rtt: null, dirty: false, picture: null,
-  position: null, trail: [], watch: null, ignored: new Set(), speech: {}, lines: [], models: [], payload: null, mode: "traffic", lastReport: 0
+  position: null, trail: [], watch: null, ignored: new Set(), speech: {}, lines: [], models: [], payload: null, mode: "traffic", lastReport: 0, cases: [], readPlates: false, platesFailed: false
 };
 const history = new Map();
 let engine = new SceneEngine();
@@ -52,6 +55,14 @@ const camera = new LiveCamera({
   onFrame(message) {
     const errors = Array.isArray(message?.errors) ? message.errors.filter(Boolean).map(String) : [];
     if (errors.length) run.errors = errors;
+    // One failing step stops the whole workflow. Losing plates is better than losing every detection.
+    if (run.readPlates && errors.some((text) => /plate/i.test(text))) {
+      run.readPlates = false;
+      run.platesFailed = true;
+      toast("The plate reader failed, so the camera is restarting without it", "error");
+      restart();
+      return;
+    }
     const payload = inferencePayload(message);
     if (!payload || typeof payload !== "object") return;
     run.firstFrameAt ||= Date.now();
@@ -104,7 +115,7 @@ function readFrame(payload) {
   }
   view.alerts.forEach(raiseAlert);
   const brief = describeInference(
-    { found: view.detections.map(({ name, ...rest }) => ({ class: name, ...rest })), text: readText(payload) },
+    { found: view.detections.map(({ name, vehicleId, ...rest }) => ({ class: name, ...rest })), text: readText(payload) },
     site(run.site).name, { lang: prefs.lang, mode: run.mode === "traffic" ? "traffic" : "normal" }
   );
   const plan = nextLines(run.speech, brief);
@@ -134,21 +145,53 @@ function keep(list, entry) {
 
 async function raiseAlert(alert) {
   try {
+    const { vehicle, ...rest } = alert;
+    const session = run.session?.id;
+    const zoomed = vehicle ? closeUp($("video"), vehicle.box, run.payload?.predictions?.image, vehicle.picture) : null;
     const picture = await still($("video"));
-    const { incident, merged } = await api("/incidents", { method: "POST", body: { ...alert, source: "ai", siteId: run.site, position: phonePosition() } });
+    const { incident, merged, vehicleId } = await api("/incidents", { method: "POST", body: {
+      ...rest, source: "ai", siteId: run.site, position: phonePosition(), ...(vehicle ? { vehicle: vehicleReport(vehicle, session) } : {})
+    } });
     if (!merged && picture) await api(`/incidents/${incident.id}/snapshot`, { method: "PUT", jpeg: picture });
+    if (!vehicleId) return;
+    const close = await zoomed;
+    if (close) await api(`/incidents/${incident.id}/vehicles/${vehicleId}/picture`, { method: "PUT", jpeg: close });
+    // The plate is often readable only later, when the vehicle is nearer.
+    if (vehicle.status !== "read" && run.session?.id === session) run.cases.push({ incident: incident.id, vehicleId, id: vehicle.id, session, until: Date.now() + 60000 });
   } catch (error) {
     toast(`An alert could not be saved: ${error.message}`, "error");
   }
 }
+const vehicleReport = ({ id, kind, status, plate, frames, confidence, reason }, session) => ({ key: `${session}:${id}`, kind, status, plate, frames, confidence, reason });
+
+/** Adds a plate to an open case once enough frames agree on it. */
+async function followCases() {
+  for (const item of [...run.cases]) {
+    const vehicle = run.view?.vehicles.find((entry) => entry.id === item.id);
+    const ended = Date.now() > item.until || !vehicle;
+    if (!ended && vehicle.status !== "read") continue;
+    run.cases = run.cases.filter((entry) => entry !== item);
+    if (!vehicle) continue;
+    try {
+      const inView = Date.now() - vehicle.last < 500;
+      const close = inView ? await closeUp($("video"), vehicle.box, run.payload?.predictions?.image, vehicle.picture) : null;
+      await api(`/incidents/${item.incident}/vehicles`, { method: "POST", body: vehicleReport(vehicle, item.session) });
+      if (close && vehicle.status === "read") await api(`/incidents/${item.incident}/vehicles/${item.vehicleId}/picture`, { method: "PUT", jpeg: close });
+    } catch {
+      // The case keeps the picture it already has, and a person can still read the plate from it.
+    }
+  }
+}
 const phonePosition = () => (run.position ? { lat: run.position.lat, lng: run.position.lng, accuracyM: run.position.accuracyM } : undefined);
+
+const readsPlates = () => prefs.plates && !prefs.privacy && prefs.mode === "traffic" && !run.platesFailed;
 
 function requestFor() {
   if (prefs.source === "fixed" && !state.rtspSites.includes(prefs.site)) throw new Error(`${site().name} has no fixed camera. Choose this device's camera in Settings.`);
   const list = (text) => text.split(",").map((item) => item.trim()).filter(Boolean);
   const { custom } = prefs;
   return {
-    mode: prefs.mode, profile: prefs.profile, region: prefs.region, timeout: prefs.timeout, privacy: prefs.privacy, readPlates: prefs.plates,
+    mode: prefs.mode, profile: prefs.profile, region: prefs.region, timeout: prefs.timeout, privacy: prefs.privacy, readPlates: readsPlates(),
     ...(prefs.source === "fixed" ? { rtspSite: prefs.site } : {}),
     ...(custom.on ? { custom: { ...custom, streamOutputNames: list(custom.streamOutputNames), dataOutputNames: list(custom.dataOutputNames) } } : {})
   };
@@ -167,7 +210,7 @@ async function start() {
   const here = site();
   Object.assign(run, {
     site: here.id, mode: prefs.mode, frames: 0, firstFrameAt: 0, startedAt: Date.now(), fps: 0, rtt: null, view: null, errors: [], payload: null, picture: null,
-    speech: {}, lines: [], ignored: new Set(), trail: [], position: null, lastReport: 0, session: newSession(here.name, prefs.lang)
+    speech: {}, lines: [], ignored: new Set(), trail: [], position: null, lastReport: 0, cases: [], readPlates: request.readPlates && !request.custom, session: newSession(here.name, prefs.lang)
   });
   engine = new SceneEngine({ capacity: here.capacity, crowdLimit: here.crowdLimit, rules: prefs.rules });
   voice.place = here.name;
@@ -179,7 +222,7 @@ async function start() {
   const [picture] = await Promise.all([
     camera.start({ request, camera: { width, height, fps: prefs.fps, deviceId: prefs.source === "fixed" ? "" : prefs.source, facing: prefs.facing } }),
     prefs.custom.on ? (run.models = [{ source: null, label: "Custom workflow", model: prefs.custom.workflowId }])
-      : api(`/workflow?mode=${prefs.mode}&profile=${prefs.profile}&plates=${prefs.plates ? 1 : 0}`).then((reply) => { run.models = reply.models; }).catch(() => {})
+      : api(`/workflow?mode=${prefs.mode}&profile=${prefs.profile}&plates=${readsPlates() ? 1 : 0}`).then((reply) => { run.models = reply.models; }).catch(() => {})
   ]);
   if (!picture) return;
   run.picture = picture;
@@ -205,7 +248,7 @@ function endRun() {
     persistSession(run.session);
   }
   if (run.telemetry) api(`/sites/${ended}/telemetry`, { method: "POST", body: { ended: true } }).catch(() => {});
-  Object.assign(run, { site: null, session: null, view: null, watch: null, position: null, payload: null, picture: null, telemetry: false, trail: [] });
+  Object.assign(run, { site: null, session: null, view: null, watch: null, position: null, payload: null, picture: null, telemetry: false, trail: [], cases: [] });
   $("video").srcObject = null;
   voice.stop();
   paintAll();
@@ -286,12 +329,14 @@ function paintMetrics() {
 const LOAD_HINT = {
   "Road users": "People, cars, bikes and other road users.",
   "People and objects": "People and everyday objects in view.",
-  "Helmet and plate": "Riders with a helmet and riders without one.",
+  Helmet: "Riders with a helmet and riders without one.",
+  "Helmet, zoomed in": "Each motorcycle is enlarged and checked again for helmets.",
+  "Number plate finder": "Each vehicle is enlarged to find its number plate.",
   "E-rickshaw": "E-rickshaws on the road.",
   "Auto rickshaw": "Auto rickshaws on the road.",
   "Triple riding": "More than two people on one two-wheeler.",
   "Text reader": "Signs and other text in the picture.",
-  "Plate reader": "Number plates on vehicles.",
+  "Plate reader": "Reads each plate over several frames.",
   "Custom workflow": "The custom workflow selected in Settings."
 };
 function loadStep(status) {
@@ -435,7 +480,7 @@ function paintInference() {
   setText($("aiNote"), run.errors.length && run.site ? `Latest message from Roboflow: ${run.errors[0].slice(0, 200)}` : "Roboflow workflow: detect, track, settle each class by vote, score, then alert");
   const view = live ? run.view : null;
   const step = (name, value) => el("div", {}, el("span", {}, name), el("b", {}, value));
-  const tracked = view ? new Set(view.detections.filter((item) => item.trackId > -1 && item.trackId !== null).map((item) => `${item.source}${item.trackId}`)).size : null;
+  const tracked = view ? new Set(view.detections.filter((item) => item.trackId > -1 && item.trackId !== null && !item.source.startsWith("helmets")).map((item) => `${item.source}${item.trackId}`)).size : null;
   $("pipeline").replaceChildren(
     step("Frames read", live ? run.frames.toLocaleString("en-IN") : "–"),
     step("Speed", live && run.fps ? `${run.fps.toFixed(1)} fps` : "–"),
@@ -448,11 +493,28 @@ function paintInference() {
     const mine = view?.detections.filter((item) => model.source === null || item.source === model.source) || [];
     const mean = mine.length ? mine.reduce((sum, item) => sum + (item.confidence || 0), 0) / mine.length : null;
     const texts = model.source === "plates" || model.source === "text";
-    const reading = texts ? readText({ [model.source]: run.payload?.[model.source] }).join(", ").slice(0, 60) : "";
+    const known = model.source === "plates" ? (view?.vehicles || []).filter((item) => item.status === "read").length : 0;
+    const reading = model.source === "plates" ? (known ? `${known} read` : "") : texts ? readText(run.payload).join(", ").slice(0, 60) : "";
     return el("tr", {}, el("td", {}, model.label), el("td", {}, el("code", {}, model.model)), el("td", {}, model.threshold ? percent(model.threshold) : "–"),
       el("td", {}, !view ? "–" : texts ? reading || "none" : String(mine.length)),
       el("td", {}, mean === null ? "–" : el("span", { class: "score" }, meter(mean), percent(mean))));
   }) : [el("tr", {}, el("td", { colSpan: 5, class: "empty" }, "The model list appears when the camera starts."))]));
+}
+
+const plateBadge = (status) => el("span", { class: "badge", data: { tone: { read: "medium", checked: "good" }[status] || "" } },
+  { read: "Machine read", checked: "Checked", unclear: "Unreadable", none: "No plate seen" }[status]);
+function paintVehicles() {
+  const local = run.site === prefs.site && run.view;
+  const list = local ? run.view.vehicles.filter((item) => item.violations.length || item.status !== "none").slice(0, 12) : [];
+  setText($("vehicleNote"), local && !run.readPlates ? "Plate reading is off: turn it on in Settings, in Traffic mode, with blur off"
+    : "Vehicles from the last minute, violations first. Check every plate against its picture");
+  if (!list.length) return $("vehicles").replaceChildren(el("p", { class: "empty" }, local ? "No violation or number plate seen in the last minute." : "Vehicles appear on the device running the camera."));
+  $("vehicles").replaceChildren(...list.map((item) => el("article", { class: "vehicle" },
+    el("div", { class: "plate-pic" }, item.picture ? el("img", { src: plateImage(item.picture), alt: `Number plate of ${item.kind} ${item.id}, enlarged` }) : icon("scan")),
+    el("div", {},
+      item.plate ? el("b", { class: "plate" }, showPlate(item.plate)) : el("b", {}, item.status === "none" ? "No plate in view" : "Plate unreadable"),
+      el("p", { class: "meta" }, `${item.kind[0].toUpperCase()}${item.kind.slice(1)} ${item.id}`, item.plate ? ` · registered in ${parsePlate(item.plate).registered} · ${item.frames} frames agree` : item.reason && item.status !== "none" ? ` · ${item.reason.toLowerCase()}` : ""),
+      el("div", { class: "row" }, plateBadge(item.status), item.violations.map((type) => el("span", { class: "badge", data: { tone: "high" } }, icon("alert"), RULES[type].label)))))));
 }
 
 const GROUP_OF = { person: "people", motorcycle: "bikes", bicycle: "bikes" };
@@ -607,8 +669,9 @@ function download(name, text, type) {
 function exportCsv() {
   // A leading = + - or @ would run as a formula in a spreadsheet.
   const cell = (value) => `"${String(value ?? "").replace(/^([=+\-@\t\r])/, "'$1").replaceAll('"', '""')}"`;
-  const rows = filtered().map((item) => [item.ref, item.title, item.severity, item.siteName, item.status, item.confidence === null ? "" : Math.round(item.confidence * 100), item.position.lat, item.position.lng, item.createdAt, item.owner, item.dispatches.map((entry) => `${entry.agencyName} (${entry.state})`).join("; "), item.evidence]);
-  const lines = [["Reference", "Incident", "Severity", "Site", "Status", "Score %", "Latitude", "Longitude", "Opened", "Owner", "Dispatches", "Evidence"], ...rows].map((row) => row.map(cell).join(","));
+  const rows = filtered().map((item) => [item.ref, item.title, item.severity, item.siteName, item.status, item.confidence === null ? "" : Math.round(item.confidence * 100), item.position.lat, item.position.lng, item.createdAt, item.owner, item.dispatches.map((entry) => `${entry.agencyName} (${entry.state})`).join("; "), item.evidence,
+    (item.vehicles || []).filter((entry) => entry.status === "checked").map((entry) => entry.plate).join("; ")]);
+  const lines = [["Reference", "Incident", "Severity", "Site", "Status", "Score %", "Latitude", "Longitude", "Opened", "Owner", "Dispatches", "Evidence", "Checked plates"], ...rows].map((row) => row.map(cell).join(","));
   download(`civiclens-incidents-${new Date().toISOString().slice(0, 10)}.csv`, `\ufeff${lines.join("\r\n")}`, "text/csv");
 }
 
@@ -617,6 +680,7 @@ function paintLive() {
   paintMetrics();
   paintRisk();
   paintDetections();
+  paintVehicles();
   paintInference();
   paintTalk();
   trendChart($("trend"), history.get(prefs.site) || []);
@@ -1009,13 +1073,14 @@ function open() {
     run.dirty = false;
     if (viewName() === "operations") paintLive();
   });
+  every(1000, followCases);
   every(2000, () => { sendTelemetry(); if (viewName() === "operations") paintWall(); });
   every(5000, async () => {
     if (run.sessionDirty && run.session) persistSession(run.session), run.sessionDirty = false;
     if (camera.active) run.rtt = await camera.roundTrip();
     if (viewName() === "settings" && run.payload) {
       setText($("rawCount"), `${run.frames} frames this session. Latest:`);
-      setText($("raw"), JSON.stringify(run.payload, null, 2).slice(0, 20000));
+      setText($("raw"), JSON.stringify(run.payload, (key, value) => (key === "plate_pictures" ? `${value?.length || 0} pictures` : value), 2).slice(0, 20000));
     }
   });
   every(30000, paintQueue);

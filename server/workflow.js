@@ -19,15 +19,17 @@ const ROAD_CLASSES = [
 // Universe models, CC BY 4.0. The mAP values are the validation scores published for these versions.
 // A violation needs a stronger detection than a passing vehicle, because an operator may act on it.
 export const SPECIALISTS = [
-  // Version 5 returned no boxes on live inference of its own Universe images. Version 6 did.
-  { name: 'helmet', output: 'helmets', model: 'helmet-and-no-helmet-rider-detection/6', label: 'Helmet and plate', confidence: 0.4, map: 83.0 },
+  // Found helmetless riders that helmet-and-no-helmet-rider-detection/6 missed on road pictures from another dataset.
+  { name: 'helmet', output: 'helmets', model: 'rider-plate-headcls1/3', label: 'Helmet', confidence: 0.4, map: 94.6, classes: ['helmet', 'no-helmet'] },
   { name: 'toto', output: 'totos', model: 'e-rickshaw-detection-yfgdc/1', label: 'E-rickshaw', confidence: 0.5, map: 97.5 },
   { name: 'auto', output: 'autos', model: 'auto-rickshaw-9fpsm/3', label: 'Auto rickshaw', confidence: 0.5, map: 85.1 },
   { name: 'rider', output: 'riders', model: 'triple-riding-model/3', label: 'Triple riding', confidence: 0.55, map: 94.9 }
 ];
 
 const BASE_CONFIDENCE = 0.4;
-const PLATE_CLASSES = ['licence', 'license', 'Licence', 'License', 'number plate', 'license plate', 'License Plate', 'plate'];
+const PLATE_MODEL = { model: 'indian-license-plate-detection-6tmbr/1', confidence: 0.4, map: 96.0 };
+const BIKES = ['motorcycle'];
+const PLATED = ['motorcycle', 'car', 'bus', 'truck'];
 
 const detect = (name, modelId, confidence, extra = {}) => ({
   type: 'roboflow_core/roboflow_object_detection_model@v2',
@@ -83,6 +85,29 @@ function draw(name, image, predictions, colors) {
   ];
 }
 
+const only = (name, classes) => ({
+  type: 'roboflow_core/detections_filter@v1',
+  name,
+  predictions: '$steps.model.predictions',
+  operations: [{
+    type: 'DetectionsFilter',
+    filter_operation: {
+      type: 'StatementGroup',
+      operator: 'and',
+      statements: [{
+        type: 'BinaryStatement',
+        left_operand: { type: 'DynamicOperand', operations: [{ type: 'ExtractDetectionProperty', property_name: 'class_name' }] },
+        comparator: { type: 'in (Sequence)' },
+        right_operand: { type: 'StaticOperand', value: classes }
+      }]
+    }
+  }]
+});
+const crop = (name, predictions) => ({ type: 'roboflow_core/dynamic_crop@v2', name, images: '$inputs.image', predictions });
+const stitch = (name, predictions) => ({
+  type: 'roboflow_core/detections_stitch@v2', name, reference_image: '$inputs.image', predictions, overlap_filtering_strategy: 'nms', iou_threshold: 0.3
+});
+
 const output = (name, selector) => ({ type: 'JsonField', name, coordinates_system: 'own', selector });
 
 export function buildWorkflow({ mode = 'traffic', profile = 'balanced', readPlates = false } = {}) {
@@ -108,41 +133,57 @@ export function buildWorkflow({ mode = 'traffic', profile = 'balanced', readPlat
   canvas = '$steps.model_labels.image';
 
   if (traffic) {
-    for (const { name, output: field, model: id, confidence } of SPECIALISTS) {
+    for (const { name, output: field, model: id, confidence, classes } of SPECIALISTS) {
+      // Helmets are not tracked here. src/scene.js ties each head to its motorcycle, which has a steadier track.
+      // Their boxes also appear on the first frames, including a rider held up to the camera.
+      const tracked = name !== 'helmet';
+      const found = tracked ? `$steps.${name}_lock.tracked_detections` : `$steps.${name}.predictions`;
       steps.push(
-        detect(name, id, confidence),
-        track(name, `$steps.${name}.predictions`, confidence),
-        lock(name, confidence),
-        ...draw(name, canvas, `$steps.${name}_lock.tracked_detections`, AMBERS)
+        detect(name, id, confidence, classes ? { class_filter: classes } : {}),
+        ...(tracked ? [track(name, `$steps.${name}.predictions`, confidence), lock(name, confidence)] : []),
+        ...draw(name, canvas, found, AMBERS)
       );
       canvas = `$steps.${name}_labels.image`;
-      // Helmet boxes must appear on the first frames, including a rider held up to the camera.
-      outputs.push(output(field, name === 'helmet' ? `$steps.${name}.predictions` : `$steps.${name}_lock.tracked_detections`));
+      outputs.push(output(field, found));
+    }
+    // Each detector shrinks the frame to about 640 pixels, which loses distant riders and plates. Cutting the vehicle
+    // out of the full-size frame first is the zoom. With no vehicle in view these steps give null, so nothing that
+    // draws the picture may depend on them: the video would go blank.
+    if (profile !== 'fast') {
+      const helmet = SPECIALISTS[0];
+      steps.push(
+        only('bikes', BIKES),
+        // A motorcycle's box stops at the seat. The riders' heads are up to one bike height above it.
+        { type: 'roboflow_core/detection_offset@v2', name: 'rider_area', predictions: '$steps.bikes.predictions', offset_width: 60, offset_height: 210, units: 'Percent (%)' },
+        crop('rider_zoom', '$steps.rider_area.predictions'),
+        { ...detect('helmet_close', helmet.model, helmet.confidence, { class_filter: helmet.classes }), images: '$steps.rider_zoom.crops' },
+        stitch('helmet_joined', '$steps.helmet_close.predictions')
+      );
+      outputs.push(output('helmets_close', '$steps.helmet_joined.predictions'));
     }
     if (readPlates) {
       steps.push(
+        only('plated', PLATED),
+        crop('vehicle_zoom', '$steps.plated.predictions'),
+        { ...detect('plate', PLATE_MODEL.model, PLATE_MODEL.confidence), images: '$steps.vehicle_zoom.crops' },
+        stitch('plate_joined', '$steps.plate.predictions'),
+        // A little margin around the plate reads better than a tight cut.
+        { type: 'roboflow_core/detection_offset@v2', name: 'plate_area', predictions: '$steps.plate_joined.predictions', offset_width: 24, offset_height: 24, units: 'Percent (%)' },
+        crop('plate_crop', '$steps.plate_area.predictions'),
+        { type: 'roboflow_core/fast_plate_ocr@v1', name: 'plate_ocr', images: '$steps.plate_crop.crops', model_size: 's', include_character_confidences: true },
         {
-          type: 'roboflow_core/detections_filter@v1',
-          name: 'plate_filter',
-          predictions: '$steps.helmet.predictions',
-          operations: [{
-            type: 'DetectionsFilter',
-            filter_operation: {
-              type: 'StatementGroup',
-              operator: 'and',
-              statements: [{
-                type: 'BinaryStatement',
-                left_operand: { type: 'DynamicOperand', operations: [{ type: 'ExtractDetectionProperty', property_name: 'class_name' }] },
-                comparator: { type: 'in (Sequence)' },
-                right_operand: { type: 'StaticOperand', value: PLATE_CLASSES }
-              }]
-            }
-          }]
-        },
-        { type: 'roboflow_core/dynamic_crop@v1', name: 'plate_crop', images: '$inputs.image', predictions: '$steps.plate_filter.predictions' },
-        { type: 'roboflow_core/fast_plate_ocr@v1', name: 'plate_ocr', images: '$steps.plate_crop.crops', model_size: 's' }
+          type: 'roboflow_core/camera_focus@v2', name: 'plate_focus', image: '$inputs.image', detections: '$steps.plate_area.predictions',
+          show_zebra_warnings: false, grid_overlay: 'None', show_hud: false, show_focus_peaking: false, show_center_marker: false
+        }
       );
-      outputs.push(output('plates', '$steps.plate_ocr.result'));
+      // One entry per plate in every list, in the same order. src/plates.js relies on that.
+      outputs.push(
+        output('plate_boxes', '$steps.plate_area.predictions'),
+        output('plates', '$steps.plate_ocr.result'),
+        output('plate_scores', '$steps.plate_ocr.character_confidences'),
+        output('plate_sharpness', '$steps.plate_focus.bbox_focus_measures'),
+        output('plate_pictures', '$steps.plate_crop.crops')
+      );
     }
   } else {
     steps.push({ type: 'roboflow_core/ocr_model@v1', name: 'ocr', images: '$inputs.image' });
@@ -162,7 +203,11 @@ export function workflowSummary({ mode, profile, readPlates }) {
   return [
     base,
     ...SPECIALISTS.map((item) => ({ source: item.output, label: item.label, model: item.model, threshold: item.confidence, map: item.map })),
-    ...(readPlates ? [{ source: 'plates', label: 'Plate reader', model: 'fast_plate_ocr (s)' }] : [])
+    ...(profile === 'fast' ? [] : [{ source: 'helmets_close', label: 'Helmet, zoomed in', model: SPECIALISTS[0].model, threshold: SPECIALISTS[0].confidence, map: SPECIALISTS[0].map }]),
+    ...(readPlates ? [
+      { source: 'plate_boxes', label: 'Number plate finder', model: PLATE_MODEL.model, threshold: PLATE_MODEL.confidence, map: PLATE_MODEL.map },
+      { source: 'plates', label: 'Plate reader', model: 'fast_plate_ocr (s)' }
+    ] : [])
   ];
 }
 
@@ -199,7 +244,8 @@ export function sessionPlan(request = {}, gpuPlan = 'webrtc-gpu-small') {
 
   const mode = request.mode === 'everyday' ? 'everyday' : 'traffic';
   const profile = PROFILES[request.profile] ? request.profile : 'balanced';
-  const readPlates = mode === 'traffic' && request.readPlates === true;
+  // A picture that hides people and vehicles should not come with their number plates.
+  const readPlates = mode === 'traffic' && request.readPlates === true && request.privacy !== true;
   const workflowSpec = buildWorkflow({ mode, profile, readPlates });
   const images = new Set(['annotated', 'blurred']);
   return {

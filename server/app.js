@@ -416,6 +416,35 @@ export function createApp(config, { roboflow, gemini = createGemini(config), fet
     }
     res.json({ incident: incidents.markSnapshot(incident) });
   });
+  app.post('/api/incidents/:id/vehicles', ...operator, json, (req, res) => answer(res, incidents.addVehicle(req.params.id, req.body)));
+  app.post('/api/incidents/:id/vehicles/:vehicle/plate', ...operator, json, (req, res) => answer(res, incidents.checkPlate(req.params.id, req.params.vehicle, req.user.name, req.body?.plate)));
+  const knownVehicle = (req, res, next) => {
+    req.incident = incidents.find(req.params.id);
+    req.vehicle = req.incident?.vehicles?.find((item) => item.id === req.params.vehicle);
+    if (!req.vehicle) return res.status(404).json({ error: 'No such vehicle' });
+    next();
+  };
+  app.put('/api/incidents/:id/vehicles/:vehicle/picture', ...operator, knownVehicle, jpeg, (req, res) => {
+    if (!isJpeg(req.body)) return res.status(400).json({ error: 'Send a JPEG picture' });
+    // The picture a person checked the plate against must stay the one on file.
+    if (req.vehicle.checkedBy) return res.status(409).json({ error: 'The plate was already checked against the saved picture' });
+    try {
+      mkdirSync(snapshotDir, { recursive: true });
+      writeFileSync(snapshotFile(req.vehicle.id), req.body);
+    } catch (error) {
+      console.error('[Store] Cannot save a vehicle picture:', error.message);
+      return res.status(507).json({ error: 'The picture could not be saved' });
+    }
+    res.json({ incident: incidents.markPicture(req.incident, req.vehicle) });
+  });
+  app.get('/api/incidents/:id/vehicles/:vehicle/picture', viewer, knownVehicle, (req, res) => {
+    if (!req.vehicle.hasPicture) return res.status(404).json({ error: 'No picture of this vehicle' });
+    try {
+      res.type('image/jpeg').send(readFileSync(snapshotFile(req.vehicle.id)));
+    } catch {
+      res.status(404).json({ error: 'No picture of this vehicle' });
+    }
+  });
   app.get('/api/incidents/:id/snapshot', viewer, (req, res) => {
     const incident = incidents.find(req.params.id);
     if (!incident?.hasSnapshot) return res.status(404).json({ error: 'No picture for this incident' });

@@ -288,3 +288,17 @@ dialog::backdrop { background: rgb(4 16 31 / 0.55); }
 .usage-grid article { padding: 10px; background: var(--sunk); border-radius: 10px; }
 .usage-grid b { display: block; }
 .usage-grid span { color: var(--soft); font-size: 12px; }
+
+.vehicles-panel { margin-top: 14px; }
+.vehicles { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
+.vehicle { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 12px; align-items: center; padding: 10px; background: var(--sunk); border: 1px solid var(--line); border-radius: 8px; }
+.vehicle > div:last-child, .vehicle-case > div { display: grid; gap: 5px; align-content: start; min-width: 0; }
+.vehicle .row, .vehicle-case .row { flex-wrap: wrap; gap: 6px; }
+.plate-pic { display: grid; place-items: center; height: 72px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; color: var(--soft); }
+.plate-pic img { width: 100%; height: 100%; object-fit: contain; }
+.plate { font: 600 17px var(--mono); letter-spacing: 0.02em; }
+.vehicle .meta { color: var(--soft); font-size: 12.5px; }
+.vehicle-case { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.vehicle-case img { width: 100%; border-radius: 6px; border: 1px solid var(--line); }
+.vehicle-case form { flex-wrap: nowrap; }
+@media (max-width: 560px) { .vehicle-case { grid-template-columns: minmax(0, 1fr); } }

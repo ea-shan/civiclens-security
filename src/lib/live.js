@@ -132,3 +132,36 @@ export async function still(video, width = 960, quality = 0.82) {
   return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob && blob.size > 100 ? blob : null), "image/jpeg", quality));
 }
 
+
+/** Enlarges one vehicle and its riders from the picture, with its number plate blown up underneath. */
+export async function closeUp(video, box, frame, plate) {
+  if (!video.videoWidth || !(box?.width > 0) || !(frame?.width > 0)) return null;
+  const scale = video.videoWidth / frame.width;
+  // The same area the detector zooms into: room above a motorcycle for the riders' heads.
+  const left = Math.max(0, (box.x - box.width * 0.8) * scale);
+  const top = Math.max(0, (box.y - box.height * 1.5) * scale);
+  const width = Math.min(video.videoWidth - left, box.width * 1.6 * scale);
+  const height = Math.min(video.videoHeight - top, box.height * 2.1 * scale);
+  if (width < 8 || height < 8) return null;
+  const zoom = Math.min(640 / width, 640 / height, 4);
+  const number = plate ? await picture(plate) : null;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(width * zoom);
+  const strip = number ? Math.min(160, Math.round(number.height * canvas.width / number.width)) : 0;
+  const body = Math.round(height * zoom);
+  canvas.height = body + strip;
+  const pen = canvas.getContext("2d");
+  pen.imageSmoothingQuality = "high";
+  pen.drawImage(video, left, top, width, height, 0, 0, canvas.width, body);
+  if (number) {
+    const wide = Math.min(canvas.width, number.width * strip / number.height);
+    pen.drawImage(number, (canvas.width - wide) / 2, body, wide, strip);
+  }
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob && blob.size > 100 ? blob : null), "image/jpeg", 0.85));
+}
+export const plateImage = (value) => `data:image/jpeg;base64,${value}`;
+async function picture(value) {
+  const image = new Image();
+  image.src = plateImage(value);
+  return image.decode().then(() => image, () => null);
+}
